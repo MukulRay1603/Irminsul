@@ -11,7 +11,15 @@ from irminsul.engine import pulls
 from irminsul.engine.entities import EntityStore
 from irminsul.engine.guards import on_topic
 from irminsul.pipeline import freshness
-from irminsul.pipeline.recheck import CHANGED, OK, UNREADABLE, UNSURE, recheck, verdict
+from irminsul.pipeline.recheck import (
+    CHANGED,
+    OK,
+    UNCHECKABLE,
+    UNREADABLE,
+    UNSURE,
+    recheck,
+    verdict,
+)
 from irminsul.pipeline.vocab import nicknames, proper_nouns
 from irminsul.sources.http import FetchError
 from irminsul.sources.team_facts import fact_lines, parse_facts
@@ -89,6 +97,15 @@ def test_an_unreadable_page_keeps_the_line_and_tries_again():
     client = FakeClient({URL: PAGE})
     assert recheck(lines(), checks, (7, 2), NOW, client)["counts"][OK] == 2
     assert client.calls == 1
+
+
+def test_an_app_shell_page_is_uncheckable_not_a_broken_reader():
+    shell = "<html><body><div id='app'></div><script src='map.js'></script></body></html>"
+    checks = recheck(lines(), {}, (7, 2), NOW, FakeClient({URL: shell}))
+    assert {f["status"] for f in checks["facts"].values()} == {UNCHECKABLE}
+    client = FakeClient({URL: shell})
+    recheck(lines(), checks, (7, 2), NOW, client)
+    assert client.calls == 0  # kept for this version, not re-fetched every run
 
 
 def test_confirmed_lines_are_restamped_and_changed_ones_hidden():

@@ -287,7 +287,9 @@ def read(url: str, client: PoliteClient) -> str | None:
             return None
         text = page
     text = html_text(text)
-    return text if len(text) >= MIN_PAGE_CHARS else None
+    # A page that loaded but has almost no text is an app shell (the interactive map): a
+    # browser fills it, so no reader ever will. "" says so; None means the fetch failed.
+    return text if len(text) >= MIN_PAGE_CHARS else ""
 
 
 # ---- the whole check ----------------------------------------------------------------------
@@ -336,6 +338,8 @@ def recheck(
         page = pages[line.url]
         if page is None:
             status, missing = UNREADABLE, []
+        elif not page:
+            status, missing = UNCHECKABLE, []  # app shell: nothing to compare, line stays
         else:
             status, missing = verdict(line.fact, page, line.url)
         facts[line.key] = {

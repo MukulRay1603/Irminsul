@@ -6,7 +6,7 @@ comparison of 2-3 released entities of one kind, are answered here; anything els
 """
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from irminsul.engine import cards, pulls
 from irminsul.engine.entities import EntityStore, Match, released
@@ -496,13 +496,13 @@ def unannounced_wishes(feed: dict | None, question: str) -> Answer | None:
     return Answer(text, "exact", [], {"intent": "banners", "unannounced": version})
 
 
-def banner_answer(feed: dict | None, question: str) -> Answer | None:
+def banner_answer(feed: dict | None, question: str, today: date | None = None) -> Answer | None:
     """What's on the wish banners now, read from the official notices with code."""
     if not feed or not feed.get("banners") or not _BANNER_ASK.search(question):
         return None
     if _OPINION.search(question):
         return None  # "should I pull on the current banner?" is advice
-    today = datetime.now(UTC).date()
+    today = today or datetime.now(UTC).date()
     now, later = banners.active(feed, today), banners.upcoming(feed, today)
     shown = now or later[:4]
     if not shown:
