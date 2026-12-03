@@ -102,7 +102,7 @@ def test_whats_on_now_is_read_by_code():
         "Epitome Invocation",
     }
     assert [b["name"] for b in upcoming(feed(), today)] == ["Later Wish"]
-    a = banner_answer(feed(), "What are the current banners?")
+    a = banner_answer(feed(), "What are the current banners?", today)
     assert a.route == "exact" and "Mitya" in a.text and "24 November 2026" in a.text
     assert a.citations[0].url.endswith("/1") or a.citations[0].url.endswith("/2")
     assert banner_answer(feed(), "Should I pull on the current banner?") is None
