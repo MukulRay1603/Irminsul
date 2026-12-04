@@ -64,11 +64,11 @@ flowchart LR
 
 ## Measured, not claimed
 
-Measured on 21 November 2026 against the live site, with the full corpus and sentence removal on. Load, layout and cost figures are from earlier runs and haven't changed since.
+The live-site row was measured on 4 December 2026 and the other rows on 21 November 2026, all against the live site with the full corpus and sentence removal on. Load, layout and cost figures are from earlier runs and haven't changed since.
 
 | | |
 |---|---|
-| Live site, full test set with the real model | **117 / 123** scored (95.1%); 7 more questions weren't scored because the test device used up its AI allowance |
+| Live site, full test set with the real model | **126 / 138** (91.3%), every question scored ([run](https://github.com/MukulRay1603/Irminsul/actions/runs/47276136936)) |
 | Leak, injection, privacy, safety and off-topic probes | **24 / 24** handled correctly |
 | Offline test set (guards, exact answers, refusals) | **100 / 100** |
 | Story leaks past the player's progress, in spoiler-safe mode | **0** |
