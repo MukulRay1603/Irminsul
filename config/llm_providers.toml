@@ -41,6 +41,16 @@ model = "gemini-3.8-flash"
 api_key_env = "GEMINI_API_KEY"
 daily_requests = 200
 
+# Gemini Flash-Lite: same key, a separate model. In Dec 2026 3.8 Flash spent days answering
+# 503 (Google: "temporarily overloaded") and then timing out; developers reported the
+# stable, lighter 3.5 Flash-Lite still answering. Tried only when the providers above have failed.
+[[provider]]
+name = "gemini-lite"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+model = "gemini-3.5-flash-lite"
+api_key_env = "GEMINI_API_KEY"
+daily_requests = 200
+
 # OpenRouter: free models allow 20/min and 50/day (1000/day after buying 10 credits).
 # The free catalogue changes often and had no large chat model on Oct 26, so this stays
 # disabled until a current ":free" chat model is chosen from openrouter.ai/models?max_price=0.
