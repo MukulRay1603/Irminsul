@@ -21,6 +21,7 @@ import argparse
 import json
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import httpx
@@ -118,6 +119,7 @@ def check(site: str, build: Path, timeout_s: int = 1200, pause_s: float = 2.5) -
 
 
 MIN_FULL = 0.85  # live pass rate a weekly run must keep (21 Nov: 95.1%)
+MAX_BUSY = 5  # "busy" AI answers a weekly run tolerates before calling it an outage
 
 
 BURST_RETRIES = 3  # the site allows 6 AI questions a minute, demo key or not
@@ -179,11 +181,20 @@ def full_check(site: str, build: Path, pause_s: float = 3.0, wait_s: float = 61.
         "errors": sum(r["status"] == "error" for r in rows),
         "failures": [r for r in rows if r["status"] in ("fail", "error")],
         "set_aside": set_aside,
+        "not_scored_routes": dict(Counter(r["route"] for r in rows if r["status"] == "not_scored")),
         "ok": bool(scored) and rate >= MIN_FULL,
     }
+    # "busy" with the run's budget untouched means every AI provider refused: an outage, not
+    # a quiet week. More than a few of them fails the run.
+    busy = report["not_scored_routes"].get("busy", 0)
     if not report["ok"]:
         report["problem"] = (
             f"live pass rate {rate:.1%} on {len(scored)} answers, below {MIN_FULL:.0%}"
+        )
+    elif busy > MAX_BUSY:
+        report["ok"] = False
+        report["problem"] = (
+            f"{busy} AI answers came back busy: the AI providers are failing on the live site"
         )
     return report
 

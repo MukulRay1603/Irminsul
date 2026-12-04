@@ -377,7 +377,13 @@ def create_app(
         providers = []
         if engine.llm is not None and hasattr(engine.llm, "providers"):
             providers = [
-                {"name": p.name, "configured": bool(p.api_key)} for p in engine.llm.providers
+                {
+                    "name": p.name,
+                    "configured": bool(p.api_key),
+                    # The status code of its last failure (None once it answers again)
+                    "last_error": getattr(p, "last_error", None),
+                }
+                for p in engine.llm.providers
             ]
         return {
             "status": "ok",
