@@ -78,6 +78,26 @@ def test_full_run_waits_out_the_burst_limit_instead_of_erroring(monkeypatch):
     assert (report["passed"], report["errors"], len(calls)) == (1, 0, 2)
 
 
+def test_a_run_of_busy_ai_answers_is_an_outage_not_a_pass(monkeypatch):
+    items = [item(id="ok", question="q0", must_include=[["yes"]])]
+    items += [item(id=f"b{i}", question=f"b{i}", must_include=[["yes"]]) for i in range(6)]
+    monkeypatch.setattr(canary, "resolve", lambda _items, _build: (items, []))
+    replies = {"q0": ("yes", "exact")} | {f"b{i}": ("busy", "busy") for i in range(6)}
+    fake_site(monkeypatch, replies)
+    report = canary.full_check("https://site.test", None, pause_s=0)
+    assert report["pass_rate"] == 1.0 and report["not_scored_routes"] == {"busy": 6}
+    assert not report["ok"] and "providers are failing" in report["problem"]
+
+
+def test_a_failing_provider_shows_its_status_code_and_clears_on_success():
+    from irminsul.engine.llm import Provider, Router
+
+    p = Provider("groq", "https://x.test", "m", "NO_SUCH_ENV", 10)
+    router = Router([p])
+    router._fail(p, 401)
+    assert p.last_error == 401 and router.attempts == [{"provider": "groq", "error": 401}]
+
+
 # ---- Yatta against HoYoWiki ---------------------------------------------------------------
 def character(hp=15307.0):
     return Character.model_validate(

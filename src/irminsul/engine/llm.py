@@ -13,6 +13,7 @@ polite "busy" answer instead of an error.
 """
 
 import json
+import logging
 import os
 import time
 import tomllib
@@ -24,6 +25,7 @@ from typing import Protocol
 
 import httpx
 
+log = logging.getLogger("irminsul.llm")
 CONFIG = Path(__file__).resolve().parents[3] / "config" / "llm_providers.toml"
 
 
@@ -61,6 +63,7 @@ class Provider:
     used_today: int = 0
     day: str = ""
     cooldown_until: float = 0.0
+    last_error: int | str | None = None  # HTTP status or exception type, never a body
 
     @property
     def api_key(self) -> str | None:
@@ -128,6 +131,7 @@ class Router:
             except _BAD_RESPONSE:
                 self._fail(p, "bad_response")
                 continue
+            p.last_error = None
             self.attempts.append({"provider": p.name, "ok": True})
             return Completion(
                 text=text,
@@ -188,6 +192,7 @@ class Router:
             if retry:
                 continue
             if not interrupted:
+                p.last_error = None
                 self.attempts.append({"provider": p.name, "ok": True})
             yield Completion(
                 text="".join(parts),
@@ -204,7 +209,9 @@ class Router:
         """Cool a provider down after a failed attempt and record only the status or type."""
         wait = self.auth_cooldown_s if error in (401, 403) else self.cooldown_s
         p.cooldown_until = time.monotonic() + wait
+        p.last_error = error
         self.attempts.append({"provider": p.name, "error": error})
+        log.warning("LLM provider %s failed: %s", p.name, error)
 
 
 def _sse_deltas(lines: Iterator[str]) -> Iterator[tuple[str, dict]]:
