@@ -465,3 +465,44 @@ def test_no_follow_ups_after_a_refusal_and_wish_questions_get_wish_ones():
     assert engine.ask("Who won the last presidential election?").follow_ups == []
     ups = [f["question"] for f in engine.ask("How many primogems for 10 pulls?").follow_ups]
     assert ups and all(re.search(r"pity|50/50|wish", u, re.I) for u in ups)
+
+
+def wish_chunk(doc_id, text, tier="community"):
+    return Chunk(
+        chunk_id=f"{doc_id}::0",
+        doc_id=doc_id,
+        entity_id=None,
+        title="Wishes",
+        text=text,
+        tier=tier,
+        release_status="released",
+        source_url="https://genshin-impact.fandom.com/wiki/Wish",
+    )
+
+
+class WishIndex(FakeIndex):
+    chunks = [
+        wish_chunk("team/wishes#5", "Starglitter buys Intertwined Fates in the Shop."),
+        wish_chunk("team/wishes#1", "Soft pity starts at pull 74 and the 5-star comes by 90."),
+        wish_chunk(
+            "kqm/general-mechanics/gacha#featured", "Losing the 50/50 means a guarantee.", "kqm"
+        ),
+    ]
+
+
+def test_wish_questions_always_see_the_wish_docs():
+    llm = FakeLLM("Soft pity starts at pull 74, and the 5-star comes by pull 90. [1]")
+    engine = Engine(store(), WishIndex(), llm)
+    a = engine.ask("How does soft pity work, and how many pulls does a 5-star really take?")
+    order = [r["doc_id"] for r in a.trace["retrieval"]]
+    assert a.route == "rag" and order[0] == "team/wishes#1" and "rayy/x#1" in order
+    assert a.citations[0].doc_id == "team/wishes#1"
+    # not a wish question: search's own hits, untouched
+    other = Engine(store(), WishIndex(), FakeLLM()).ask("How much ER does Raiden need?")
+    assert [r["doc_id"] for r in other.trace["retrieval"]][:1] == ["rayy/x#1"]
+
+
+def test_pinned_wish_docs_respect_excluded_tiers():
+    engine = Engine(store(), WishIndex(), FakeLLM(), exclude_tiers=frozenset({"kqm"}))
+    hits = engine._pin_gacha_docs("Can I lose the 50/50?", [])
+    assert hits and all(not h.chunk.doc_id.startswith("kqm/") for h in hits)

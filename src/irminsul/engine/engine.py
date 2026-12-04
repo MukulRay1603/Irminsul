@@ -90,6 +90,18 @@ _TOPICS = re.compile(r";\s*topics:\s*([\w, -]+)$")
 
 BUILD_DOCS = ("team-builds/", "auto-builds/")
 
+# Wish questions ("lose the 50/50", "soft pity", "4-star rate") share few words with the
+# docs that answer them, so search ranked character pages above them (live run, 4 Dec).
+# For these questions the best-matching sections of the wish docs always go in.
+GACHA_DOCS = ("team/wishes", "kqm/general-mechanics/gacha")
+_GACHA_ASK = re.compile(
+    r"\bpity\b|\b50\s?/\s?50\b|\bguarantee[ds]?\b|\bcapturing radiance\b"
+    r"|\b(?:4|5|four|five)[- ]?(?:stars?|★)\s+(?:rates?|odds|chances?)\b"
+    r"|\b(?:wish|pull|drop)\s+(?:rates?|odds)\b",
+    re.I,
+)
+GACHA_PINS = 3  # wish-doc sections added per question
+
 
 def _doc_order(doc_id: str) -> tuple[str, int]:
     """team/wishes#2 before team/wishes#11: the file's own order within a section."""
@@ -555,6 +567,34 @@ class Engine:
                 self._search_cache.popitem(last=False)
         return hits, dict(report)
 
+    def _pin_gacha_docs(self, question: str, hits: list) -> list:
+        """A wish question always sees the wish docs: their sections sharing the most words
+        with the question go first, then search's own hits, up to the usual k."""
+        if not _GACHA_ASK.search(question):
+            return hits
+        words = {w for w in re.findall(r"[a-z0-9/]+", question.lower()) if len(w) > 2}
+        have = {h.chunk.chunk_id for h in hits}
+        pool = [
+            c
+            for c in getattr(self.index, "chunks", [])
+            if c.doc_id.startswith(GACHA_DOCS)
+            and c.chunk_id not in have
+            and c.release_status == "released"
+            and c.tier not in self.exclude_tiers
+        ]
+        if not pool:
+            return hits
+
+        def overlap(c) -> int:
+            text = f"{c.title} {c.text}".lower()
+            return sum(w in text for w in words)
+
+        from irminsul.retrieval.index import Hit  # numpy and bm25s: only once there is an index
+
+        pool.sort(key=overlap, reverse=True)
+        pinned = [Hit(c, 0.0, -1) for c in pool[:GACHA_PINS]]
+        return (pinned + hits)[: max(self.k, len(pinned))]
+
     def _own_builds(self, question: str, hits: list) -> tuple[list, "Answer | None"]:
         """A build question about one character only ever sees that character's build docs.
 
@@ -618,6 +658,7 @@ class Engine:
         hits, no_build = self._own_builds(question, hits)
         if no_build is not None:
             return no_build
+        hits = self._pin_gacha_docs(question, hits)
         trace = {
             "retrieval": [
                 {"doc_id": h.chunk.doc_id, "score": round(h.score, 3), "tier": h.chunk.tier}
