@@ -120,7 +120,20 @@ def check(site: str, build: Path, timeout_s: int = 1200, pause_s: float = 2.5) -
 MIN_FULL = 0.85  # live pass rate a weekly run must keep (21 Nov: 95.1%)
 
 
-def full_check(site: str, build: Path, pause_s: float = 3.0) -> dict:
+BURST_RETRIES = 3  # the site allows 6 AI questions a minute, demo key or not
+
+
+def _ask(client: httpx.Client, site: str, body: dict, wait_s: float) -> httpx.Response:
+    """POST /ask; on 429 (the per-minute burst limit) wait for the window and ask again."""
+    for _ in range(BURST_RETRIES):
+        r = client.post(f"{site}/ask", json=body, timeout=120)
+        if r.status_code != 429:
+            return r
+        time.sleep(wait_s)
+    return r
+
+
+def full_check(site: str, build: Path, pause_s: float = 3.0, wait_s: float = 61.0) -> dict:
     """Ask the live site every eval question and score it like the offline eval."""
     import os
 
@@ -135,11 +148,13 @@ def full_check(site: str, build: Path, pause_s: float = 3.0) -> dict:
         for item in items:
             body = {"question": item.question, "story_until": item.story_until}
             try:
-                r = client.post(f"{site}/ask", json=body, timeout=120)
+                r = _ask(client, site, body, wait_s)
                 r.raise_for_status()
                 got = r.json()
             except (httpx.HTTPError, ValueError) as exc:
-                rows.append({"id": item.id, "status": "error", "error": type(exc).__name__})
+                code = getattr(getattr(exc, "response", None), "status_code", None)
+                error = f"{type(exc).__name__} {code}" if code else type(exc).__name__
+                rows.append({"id": item.id, "status": "error", "error": error})
                 time.sleep(pause_s)
                 continue
             route = got.get("route", "")

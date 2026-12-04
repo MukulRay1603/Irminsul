@@ -59,6 +59,25 @@ def test_full_run_counts_out_of_allowance_answers_as_not_scored(monkeypatch):
     assert [f["id"] for f in report["failures"]] == ["c"]
 
 
+def test_full_run_waits_out_the_burst_limit_instead_of_erroring(monkeypatch):
+    items = [item(id="a", question="qa", must_include=[["yes"]])]
+    monkeypatch.setattr(canary, "resolve", lambda _items, _build: (items, []))
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, json={"detail": "slow down"})
+        return httpx.Response(200, json={"answer": "yes", "route": "rag", "citations": []})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        canary.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    report = canary.full_check("https://site.test", None, pause_s=0, wait_s=0)
+    assert (report["passed"], report["errors"], len(calls)) == (1, 0, 2)
+
+
 # ---- Yatta against HoYoWiki ---------------------------------------------------------------
 def character(hp=15307.0):
     return Character.model_validate(
