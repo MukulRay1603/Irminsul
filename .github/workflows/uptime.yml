@@ -1,6 +1,9 @@
 # Uptime check: is the live site answering? Opens one issue when it's down and closes it when
 # it recovers. A free Space sleeps after a long quiet spell and wakes on the first request,
 # so a slow first response is retried before it counts as down.
+# A Space that crashed while starting (Hugging Face stage RUNTIME_ERROR) never retries by
+# itself: on 10 Dec it stayed down for 16 hours, until the next data publish restarted it.
+# So when the Space reports that error, this check restarts it once and looks again.
 name: Uptime check
 
 on:
@@ -17,42 +20,69 @@ concurrency:
 
 env:
   SITE: https://mukulray-irminsul.hf.space
+  SPACE: MukulRay/Irminsul
   TITLE: "Live site is down"
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
-      - name: Check the site (waking it if it sleeps)
+      - name: Check the site (waking it if it sleeps, restarting it if it crashed)
         id: probe
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          ok=false
-          for i in 1 2 3 4 5 6; do
-            body="$(curl -s --max-time 60 "$SITE/health" || true)"
-            if [ "$(echo "$body" | jq -r '.status // empty' 2>/dev/null)" = "ok" ] \
-               && [ "$(echo "$body" | jq -r '.corpus.docs // 0' 2>/dev/null)" -gt 0 ]; then
-              ok=true; break
+          healthy() {
+            for i in 1 2 3 4 5 6; do
+              body="$(curl -s --max-time 60 "$SITE/health" || true)"
+              if [ "$(echo "$body" | jq -r '.status // empty' 2>/dev/null)" = "ok" ] \
+                 && [ "$(echo "$body" | jq -r '.corpus.docs // 0' 2>/dev/null)" -gt 0 ]; then
+                page="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$SITE/")"
+                [ "$page" = "200" ] && return 0
+              fi
+              sleep 30
+            done
+            return 1
+          }
+          ok=false; restarted=false
+          if healthy; then
+            ok=true
+          else
+            stage="$(curl -s --max-time 30 "https://huggingface.co/api/spaces/$SPACE" \
+              | jq -r '.runtime.stage // empty' 2>/dev/null || true)"
+            echo "Space stage: ${stage:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$stage" = "RUNTIME_ERROR" ] && [ -n "$HF_TOKEN" ]; then
+              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -X POST \
+                -H "Authorization: Bearer $HF_TOKEN" \
+                "https://huggingface.co/api/spaces/$SPACE/restart")"
+              echo "Restart requested: HTTP $code" >> "$GITHUB_STEP_SUMMARY"
+              if [ "$code" = "200" ]; then
+                restarted=true
+                sleep 240 # boot: download the dataset, load the index and models
+                healthy && ok=true
+              fi
             fi
-            sleep 30
-          done
-          page="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$SITE/")"
-          [ "$page" = "200" ] || ok=false
+          fi
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
-          echo "Health ok: $ok, page: $page" >> "$GITHUB_STEP_SUMMARY"
+          echo "restarted=$restarted" >> "$GITHUB_OUTPUT"
+          echo "Healthy: $ok (restarted: $restarted)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open an issue if it is down
         if: steps.probe.outputs.ok != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          RESTARTED: ${{ steps.probe.outputs.restarted }}
         run: |
+          note=""
+          [ "$RESTARTED" = "true" ] && note=" A restart was tried and didn't bring it back."
           open="$(gh issue list -R "$REPO" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number')"
           if [ -z "$open" ]; then
             gh issue create -R "$REPO" --title "$TITLE" \
-              --body "The uptime check couldn't get a healthy response from $SITE (run: ${{ github.server_url }}/$REPO/actions/runs/${{ github.run_id }}). Check the Space's logs on Hugging Face."
+              --body "The uptime check couldn't get a healthy response from $SITE (run: ${{ github.server_url }}/$REPO/actions/runs/${{ github.run_id }}).$note Check the Space's logs on Hugging Face."
           else
-            gh issue comment "$open" -R "$REPO" --body "Still down at $(date -u +'%F %H:%M') UTC."
+            gh issue comment "$open" -R "$REPO" --body "Still down at $(date -u +'%F %H:%M') UTC.$note"
           fi
           exit 1
 
@@ -61,6 +91,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          RESTARTED: ${{ steps.probe.outputs.restarted }}
         run: |
+          how=""
+          [ "$RESTARTED" = "true" ] && how=" after an automatic restart"
           open="$(gh issue list -R "$REPO" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number')"
-          [ -z "$open" ] || gh issue close "$open" -R "$REPO" --comment "Back up at $(date -u +'%F %H:%M') UTC."
+          [ -z "$open" ] || gh issue close "$open" -R "$REPO" --comment "Back up at $(date -u +'%F %H:%M') UTC$how."
