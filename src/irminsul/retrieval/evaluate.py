@@ -73,7 +73,7 @@ def score(index: HybridIndex, k: int = 8, configs: dict | None = None) -> dict:
             rrs.append(1 / first if first else 0.0)
             by_cat[item.category.value].append(1 if found else 0)
             if not found:
-                misses.append({"id": item.id, "gold": sorted(gold), "top": ranked_docs[:3]})
+                misses.append({"id": item.id, "gold": sorted(gold), "top": ranked_docs})
         latencies.sort()
         report["configs"][name] = {
             f"hit@{k}": round(statistics.mean(hits_at), 3),

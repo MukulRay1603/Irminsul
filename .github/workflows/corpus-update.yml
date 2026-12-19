@@ -1,5 +1,6 @@
 # Daily corpus check: build -> diff + guards -> (only if game data changed) index + retrieval
-# gate -> stage on HF -> publish.
+# gate -> stage on HF -> publish. The retrieval gate repairs itself: new pages that push other
+# questions' sources out of search are set aside for a day, and the rest publishes.
 #
 # - Nothing changed (most days): stop quietly. No PR, no issue, nothing to look at.
 # - Changed: the publish gate (irminsul-safety) checks release dates, leak language in new or
@@ -129,8 +130,12 @@ jobs:
           # Generated tests follow the data: a patch's new characters are tested the same day
           uv run irminsul-evalgen --build data/build
           uv run irminsul-index build --docs data/build/docs.jsonl --out data/index
-          uv run irminsul-index eval --index data/index --k 8 --configs hybrid+rerank \
-            --out data/build/retrieval.json --min-hit "$MIN_HIT_AT_8"
+          # Below the bar, the new pages behind the misses are set aside and the rest goes on
+          # (pipeline/setaside.py); it only fails when no new page explains the misses
+          uv run irminsul-gate --build data/build --index data/index --previous prev --k 8 \
+            --min-hit "$MIN_HIT_AT_8" --out data/build/retrieval.json
+          jq -r '.set_aside[] | "- set aside: `" + .id + "` (" + .action + ")"' \
+            data/build/retrieval.json >> "$GITHUB_STEP_SUMMARY"
           # The public test results ship with the data, so they are never older than it
           uv run irminsul-report --build data/build --index data/index --out data/build/results.json
 
@@ -236,6 +241,23 @@ jobs:
       # notices. It runs after publishing, so a stale source raises an alarm without blocking.
       - name: Freshness check (official notices vs our data)
         run: uv run irminsul-freshness --build data/build
+
+      # Search not placing a page for a week is a code fault, not a content one: one issue
+      - name: Pages search hasn't placed for a week
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f data/build/retrieval.json ] || exit 0
+          stale="$(jq -r '.set_aside_stale[]? | "- `" + .id + "` since " + .since' data/build/retrieval.json)"
+          [ -n "$stale" ] || exit 0
+          body="$(printf 'The search gate has set these pages aside for a week or more, because search ranks them in place of other questions'"'"' sources (or can'"'"'t find them). The rest of each build still publishes. Search needs a fix:\n\n%s\n\nRun: %s' "$stale" "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")"
+          open="$(gh issue list --state open --search "Search can't place new pages in:title" --json number --jq '.[0].number')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "Search can't place new pages" --body "$body"
+          fi
 
       - name: Open an issue on failure
         if: failure()

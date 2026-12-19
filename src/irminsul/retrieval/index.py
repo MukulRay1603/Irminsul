@@ -117,6 +117,35 @@ class HybridIndex:
         index._embed = embedder
         return index
 
+    @classmethod
+    def rebuild(cls, old: "HybridIndex", chunks: list[Chunk], embedder=None) -> "HybridIndex":
+        """The index over `chunks`, embedding only chunks `old` doesn't already hold.
+
+        Setting a few pages aside (pipeline/setaside.py) then costs seconds, not the ~13
+        minutes of embedding the whole corpus again.
+        """
+        known = {(c.chunk_id, c.text): i for i, c in enumerate(old.chunks)}
+        missing = [c for c in chunks if (c.chunk_id, c.text) not in known]
+        embedder = embedder or old._embed or _embedder(old.embed_model)
+        fresh = iter(())
+        if missing:
+            new = np.array(
+                list(embedder.passage_embed([c.text for c in missing], batch_size=64)),
+                dtype=np.float32,
+            )
+            new /= np.linalg.norm(new, axis=1, keepdims=True) + 1e-12
+            fresh = iter(new)
+        rows = [
+            old.vectors[i] if (i := known.get((c.chunk_id, c.text))) is not None else next(fresh)
+            for c in chunks
+        ]
+        bm25 = bm25s.BM25()
+        bm25.index(_tokenize([c.text for c in chunks]), show_progress=False)
+        vectors = np.array(rows, dtype=np.float32).reshape(len(rows), old.vectors.shape[1])
+        index = cls(chunks, vectors, bm25, old.embed_model)
+        index._embed = embedder
+        return index
+
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
         with (path / "chunks.jsonl").open("w", encoding="utf-8") as f:
