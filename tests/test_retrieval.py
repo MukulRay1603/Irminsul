@@ -84,6 +84,25 @@ def test_score_skips_questions_whose_gold_docs_are_not_indexed():
     assert len(report["skipped_missing_gold"]) > 50
 
 
+def test_score_names_each_miss_and_what_came_back(monkeypatch):
+    from irminsul import evals
+    from irminsul.retrieval import evaluate
+
+    def item(id_, question, gold):
+        base = {"category": "stat", "expect": "answer", "origin": "x"}
+        return evals.EvalItem.model_validate(
+            {**base, "id": id_, "question": question, "gold_doc_ids": [gold]}
+        )
+
+    items = [item("hit", "hard pity banner", "pity"), item("miss", "hard pity banner", "raiden")]
+    monkeypatch.setattr(evaluate, "load", lambda: items)
+    index = HybridIndex.build(chunk_docs(DOCS), embedder=FakeEmbedder())
+    report = evaluate.score(index, k=1, configs={"bm25": {"mode": "bm25"}})
+    (miss,) = report["configs"]["bm25"]["misses"]
+    assert miss == {"id": "miss", "gold": ["raiden"], "top": ["pity"]}
+    assert report["configs"]["bm25"]["hit@1"] == 0.5
+
+
 def test_excluded_tiers_never_come_back():
     kqm = doc("pity-kqm", "# Pity guide\nHard pity on the banner is 90 wishes.")
     kqm.source.tier = Tier.KQM
