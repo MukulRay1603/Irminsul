@@ -110,7 +110,14 @@ def test_whats_on_now_is_read_by_code():
     assert banner_answer({}, "What are the current banners?") is None
 
 
-def test_engine_uses_the_banners():
+def test_engine_uses_the_banners(monkeypatch):
+    # The engine reads today's date; pin it inside the sample banners' window
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr("irminsul.engine.exact.datetime", Frozen)
     llm = FakeLLM()
     engine = Engine(store(), FakeIndex(), llm, banners=feed())
     a = engine.ask("Who is on the banner right now?")
