@@ -22,11 +22,12 @@ def item(id_, question, gold):
     )
 
 
-def write(folder, docs, hashes, **extra):
+def write(folder, docs, **extra):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "docs.jsonl").write_text(
         "".join(d.model_dump_json() + "\n" for d in docs), encoding="utf-8"
     )
+    hashes = {d.doc_id: d.content_hash for d in docs}
     manifest = {"docs": len(docs), "doc_hashes": hashes, **extra}
     (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -34,69 +35,84 @@ def write(folder, docs, hashes, **extra):
 RAIDEN = doc("raiden", "# Raiden\nRaiden electro energy recharge for the burst.")
 PITY = doc("pity", "# Pity\nHard pity on the banner is 90 wishes.")
 SPAM = doc("spam", "# Notes\nRaiden raiden raiden electro electro energy energy.")
+FINE = doc("fine", "# Mora\nLey lines give mora.")
+BOTH = {"search_answered": ["q-pity", "q-raiden"]}
 
 
-def setup(tmp_path, monkeypatch, build_docs, build_hashes, prev_extra=None):
+def setup(tmp_path, monkeypatch, build_docs, prev_docs=(RAIDEN, PITY), **prev_extra):
     items = [item("q-raiden", "raiden electro energy", "raiden"), item("q-pity", "pity", "pity")]
     monkeypatch.setattr(evaluate, "load", lambda: items)
     prev, build = tmp_path / "prev", tmp_path / "build"
-    write(prev, [RAIDEN, PITY], {"raiden": "r1", "pity": "p1"}, **(prev_extra or {}))
-    write(build, build_docs, build_hashes)
+    write(prev, prev_docs, **prev_extra)
+    write(build, build_docs)
     index = HybridIndex.build(chunk_docs(build_docs), embedder=FakeEmbedder())
     return prev, build, index
 
 
-def run(build, prev, index, today=TODAY):
-    return setaside.gate(
-        build, prev, index, 1.0, k=1, configs=BM25, today=today, embedder=FakeEmbedder()
+def run(prev, build, index):
+    report, index = setaside.gate(
+        build, prev, index, k=1, configs=BM25, today=TODAY, embedder=FakeEmbedder()
     )
+    return report, index, json.loads((build / "manifest.json").read_text())
 
 
-def test_a_new_page_that_pushes_out_a_source_is_held_back(tmp_path, monkeypatch):
-    hashes = {"raiden": "r1", "pity": "p1", "spam": "s1"}
-    prev, build, index = setup(tmp_path, monkeypatch, [RAIDEN, PITY, SPAM], hashes)
-    assert evaluate.score(index, 1, BM25)["configs"]["bm25"]["hit@1"] == 0.5  # spam wins
-    report, index = run(build, prev, index)
-    assert report["configs"]["bm25"]["hit@1"] == 1.0
+def test_only_the_new_page_that_pushed_out_a_source_is_held_back(tmp_path, monkeypatch):
+    parts = setup(tmp_path, monkeypatch, [RAIDEN, PITY, SPAM, FINE], **BOTH)
+    report, index, manifest = run(*parts)
     assert report["set_aside"] == [{"id": "spam", "action": "held back", "since": "2026-12-19"}]
-    assert {c.doc_id for c in index.chunks} == {"raiden", "pity"}
-    manifest = json.loads((build / "manifest.json").read_text())
-    assert "spam" not in manifest["doc_hashes"] and manifest["docs"] == 2  # retried tomorrow
-    assert "spam" not in (build / "docs.jsonl").read_text()
+    assert report["still_answered"] == 1.0 and report["regressions"] == []
+    assert {c.doc_id for c in index.chunks} == {"raiden", "pity", "fine"}
+    assert set(manifest["doc_hashes"]) == {"raiden", "pity", "fine"}  # spam is new again tomorrow
+    assert manifest["docs"] == 3 and '"spam"' not in (parts[1] / "docs.jsonl").read_text()
 
 
 def test_a_changed_page_that_lost_its_match_keeps_the_published_version(tmp_path, monkeypatch):
     edited = doc("raiden", "# Shogun\nThe ruler of Inazuma.")  # no longer matches the question
-    hashes = {"raiden": "r2", "pity": "p1"}
-    prev, build, index = setup(tmp_path, monkeypatch, [edited, PITY], hashes)
-    report, index = run(build, prev, index)
-    assert report["configs"]["bm25"]["hit@1"] == 1.0
+    parts = setup(tmp_path, monkeypatch, [edited, PITY], **BOTH)
+    report, _, manifest = run(*parts)
     assert report["set_aside"][0]["action"] == "kept the published version"
-    manifest = json.loads((build / "manifest.json").read_text())
-    assert manifest["doc_hashes"]["raiden"] == "r1"  # tomorrow's build sees it as changed again
-    assert "electro energy" in (build / "docs.jsonl").read_text()
+    assert manifest["doc_hashes"]["raiden"] == RAIDEN.content_hash  # changed again tomorrow
+    assert "electro energy" in (parts[1] / "docs.jsonl").read_text()
+
+
+def test_a_question_never_answered_before_does_not_block_or_hide_pages(tmp_path, monkeypatch):
+    # Release day: the new character's own pages outrank its overview (Anastasya, 7.3)
+    parts = setup(tmp_path, monkeypatch, [RAIDEN, PITY, SPAM], search_answered=["q-pity"])
+    report, index, manifest = run(*parts)
+    assert report["still_answered"] == 1.0 and report["set_aside"] == []
+    assert report["new_misses"] == ["q-raiden"]
+    assert "spam" in {c.doc_id for c in index.chunks}
+    assert manifest["search_answered"] == ["q-pity"]
+    assert "`q-raiden`" in "\n".join(setaside.changelog_lines(report))
+
+
+def test_a_regression_no_new_page_explains_counts_against_the_bar(tmp_path, monkeypatch):
+    docs = [RAIDEN, PITY, SPAM]
+    report, _, manifest = run(*setup(tmp_path, monkeypatch, docs, docs, **BOTH))
+    assert report["still_answered"] == 0.5 and report["set_aside"] == []
+    assert manifest["search_answered"] == ["q-pity", "q-raiden"]  # losses add up
+
+
+def test_pages_that_do_not_bring_the_question_back_are_published(tmp_path, monkeypatch):
+    # SPAM is already public and is what beats the source; the new copy is not the cause
+    copy = doc("copy", SPAM.text)
+    parts = setup(tmp_path, monkeypatch, [copy, RAIDEN, PITY, SPAM], [RAIDEN, PITY, SPAM], **BOTH)
+    report, index, _ = run(*parts)
+    assert report["set_aside"] == [] and "copy" in {c.doc_id for c in index.chunks}
+
+
+def test_the_first_run_judges_every_question(tmp_path, monkeypatch):
+    report, _, manifest = run(*setup(tmp_path, monkeypatch, [RAIDEN, PITY, SPAM]))
+    assert report["still_answered"] == 0.5 and report["set_aside"] == []
+    assert manifest["search_answered"] == ["q-pity"]
 
 
 def test_a_page_set_aside_for_a_week_is_reported_as_stale(tmp_path, monkeypatch):
-    hashes = {"raiden": "r1", "pity": "p1", "spam": "s1"}
-    earlier = {"set_aside": [{"id": "spam", "action": "held back", "since": "2026-12-10"}]}
-    prev, build, index = setup(tmp_path, monkeypatch, [RAIDEN, PITY, SPAM], hashes, earlier)
-    report, _ = run(build, prev, index)
+    earlier = [{"id": "spam", "action": "held back", "since": "2026-12-10"}]
+    parts = setup(tmp_path, monkeypatch, [RAIDEN, PITY, SPAM], set_aside=earlier, **BOTH)
+    report, _, _ = run(*parts)
     assert report["set_aside"][0]["since"] == "2026-12-10"
     assert [a["id"] for a in report["set_aside_stale"]] == ["spam"]
-
-
-def test_a_miss_with_no_new_page_behind_it_still_fails(tmp_path, monkeypatch):
-    # Nothing changed since the last publish: search itself is at fault, nothing to set aside
-    prev, build, index = setup(
-        tmp_path,
-        monkeypatch,
-        [RAIDEN, PITY, SPAM],
-        {"raiden": "r1", "pity": "p1", "spam": "s1"},
-        {"doc_hashes": {"raiden": "r1", "pity": "p1", "spam": "s1"}},
-    )
-    report, _ = run(build, prev, index)
-    assert report["configs"]["bm25"]["hit@1"] == 0.5 and report["set_aside"] == []
 
 
 def test_rebuild_embeds_only_the_chunks_it_has_not_seen():

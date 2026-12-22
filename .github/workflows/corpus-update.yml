@@ -130,8 +130,9 @@ jobs:
           # Generated tests follow the data: a patch's new characters are tested the same day
           uv run irminsul-evalgen --build data/build
           uv run irminsul-index build --docs data/build/docs.jsonl --out data/index
-          # Below the bar, the new pages behind the misses are set aside and the rest goes on
-          # (pipeline/setaside.py); it only fails when no new page explains the misses
+          # Judged on the questions search has answered before: new pages that break one are set
+          # aside and the rest goes on; misses on brand-new questions are only logged
+          # (pipeline/setaside.py)
           uv run irminsul-gate --build data/build --index data/index --previous prev --k 8 \
             --min-hit "$MIN_HIT_AT_8" --out data/build/retrieval.json
           jq -r '.set_aside[] | "- set aside: `" + .id + "` (" + .action + ")"' \
