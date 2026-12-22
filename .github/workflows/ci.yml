@@ -38,10 +38,12 @@ jobs:
           fetch-depth: 0 # the secret scan reads every commit, not just the tip
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      # One exception, approved 2026-12-22: CVE-2026-137940 is a crash in pillow's ImageMath, which
+      # we don't use, and 13.0.0 (the latest) has no fix. Remove it once a fixed pillow is out.
       - name: Dependency audit (pip-audit, every locked package)
         run: |
           uv export --frozen --all-groups --no-hashes --no-emit-project             --format requirements-txt -o "$RUNNER_TEMP/requirements.txt"
-          uvx --from pip-audit==2.10.1 pip-audit -r "$RUNNER_TEMP/requirements.txt"             --no-deps --disable-pip --progress-spinner off
+          uvx --from pip-audit==2.10.1 pip-audit -r "$RUNNER_TEMP/requirements.txt"             --no-deps --disable-pip --progress-spinner off --ignore-vuln CVE-2026-137940
       - name: Secret scan (gitleaks, full history)
         env:
           GITLEAKS_VERSION: 8.30.1
