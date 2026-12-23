@@ -4,9 +4,13 @@ Every team fact and build line carries the game version it was checked for. Once
 game is newer, the build re-reads that line's source page and looks for what the line says:
 its numbers and its names.
 - Found: the line is re-stamped for the live version (`fact_checks.json`), no person needed.
-- Not found: the line is hidden from answers. Its page is read again every week, and the line
-  comes back by itself once the page says it again (or when the curated file gets a newer
-  "checked" date). Nobody is asked to do anything: the counts go in the manifest.
+- Gone: an earlier re-check saw the line's numbers on the page and now they're missing. The
+  line is hidden from answers. Its page is read again every week, and the line comes back by
+  itself once the page says it again (or when the curated file gets a newer "checked" date).
+  Nobody is asked to do anything: the counts go in the manifest.
+- Never seen: no re-check has found the numbers there, so the page can't have dropped them.
+  The number may be worked out (two guarantees of 90 make 180) or the page hard to read. The
+  line stays, with its own "checked" date. Hiding these cost a month of wrong 50/50 answers.
 - Page unreadable (down, blocked, or rendered only in a browser): the line keeps its own
   "checked" date, which answers already show, and is tried again on the next run.
 
@@ -29,6 +33,7 @@ log = logging.getLogger("irminsul.recheck")
 OK, UNSURE, CHANGED = "ok", "unsure", "changed"
 UNREADABLE, UNCHECKABLE = "unreadable", "uncheckable"
 RETRY_DAYS = 7  # a hidden line's page is read again this often, so it returns on its own
+RULES = 2  # raise when pages or lines are read differently: older doubts are then read again
 MIN_PAGE_CHARS = 500  # less than this is a shell page that needs a browser to fill it
 NAME_SHARE = 0.75  # this share of a line's names must be on the page (numbers: all of them)
 
@@ -174,6 +179,19 @@ def _own_clauses(fact: str, url: str) -> list[str]:
     return [c for c in clauses if not any(w in c.casefold() for w in others)]
 
 
+def _shows(number: float, page: set[float]) -> bool:
+    """The page has this number, or a more exact one that rounds (or cuts) to it: a line says
+    "1.605%" for a page's "1.60521%"."""
+    if number in page:
+        return True
+    places = len(f"{number:g}".partition(".")[2])
+    step = 10**-places
+    return any(
+        n != round(n, places) and (round(n, places) == number or 0 < n - number < step)
+        for n in page
+    )
+
+
 def terms(fact: str, url: str = "") -> tuple[set[float], list[str]]:
     """The numbers (10 and up, or with decimals) and the proper names a line states."""
     numbers: set[float] = set()
@@ -199,16 +217,16 @@ def terms(fact: str, url: str = "") -> tuple[set[float], list[str]]:
 def verdict(fact: str, page: str, url: str = "") -> tuple[str, list[str]]:
     """(status, what's missing) for one line against its page's text.
 
-    A missing number is a CHANGED line: numbers are what a fact is for, and a page that no
-    longer shows them has moved on. Missing names alone are UNSURE: pages reword more than
-    they renumber, so the line stays up and is listed for a look.
+    A missing number is a CHANGED line, if the page ever showed it (recheck() knows): numbers
+    are what a fact is for. Missing names alone are UNSURE: pages reword more than they
+    renumber, so the line stays up.
     """
     numbers, names = terms(fact, url)
     if not numbers and not names:
         return UNCHECKABLE, []
     text = _norm(page)
     found_numbers = _numbers(text)
-    missing = [f"{n:g}" for n in sorted(numbers) if n not in found_numbers]
+    missing = [f"{n:g}" for n in sorted(numbers) if not _shows(n, found_numbers)]
 
     words = set(re.findall(r"[\w'+%-]+", text))
 
@@ -267,20 +285,21 @@ def read(url: str, client: PoliteClient) -> str | None:
         post = (((data or {}).get("data") or {}).get("post") or {}).get("post") or {}
         text = post.get("content", "") + " " + post.get("structured_content", "")
     elif host.endswith("fandom.com") and path.startswith("/wiki/"):
-        # The wiki's own API: its pages refuse plain fetches
+        # The wiki's own API: its pages refuse plain fetches. The rendered text, because half
+        # of an article is templates and included pages that its source only names
         title = unquote(path.removeprefix("/wiki/")).replace("_", " ")
         data = client.get_json(
             f"https://{u.hostname}/api.php",
             {
                 "action": "parse",
                 "page": title,
-                "prop": "wikitext",
+                "prop": "text",
                 "format": "json",
                 "formatversion": 2,
                 "redirects": 1,
             },
         )
-        text = ((data or {}).get("parse") or {}).get("wikitext", "")
+        text = ((data or {}).get("parse") or {}).get("text", "")
     else:
         page = client.get_page(url)
         if page is None:
@@ -322,6 +341,7 @@ def recheck(
             and before.get("status") != UNREADABLE
             and before.get("on", "") >= line.checked
             and not (before.get("status") == CHANGED and _older_than(before["on"], now, RETRY_DAYS))
+            and (before.get("status") not in (CHANGED, UNSURE) or before.get("rules") == RULES)
         ):
             facts[line.key] = before
             continue
@@ -342,6 +362,14 @@ def recheck(
             status, missing = UNCHECKABLE, []  # app shell: nothing to compare, line stays
         else:
             status, missing = verdict(line.fact, page, line.url)
+        # When a re-check last found every number of this line on its page. Verdicts from
+        # before this was kept say so by being OK.
+        last = before or {}
+        seen = last.get("seen") or (last.get("on") if last.get("status") == OK else None)
+        if status == OK:
+            seen = now.date().isoformat()
+        elif status == CHANGED and not seen:
+            status = UNSURE
         facts[line.key] = {
             "status": status,
             "version": version,
@@ -350,7 +378,10 @@ def recheck(
             "since": (before or {}).get("since")
             if status == (before or {}).get("status")
             else now.date().isoformat(),
+            "rules": RULES,
         }
+        if seen:
+            facts[line.key]["seen"] = seen
         if missing:
             facts[line.key]["missing"] = missing[:8]
     counts: dict[str, int] = {}

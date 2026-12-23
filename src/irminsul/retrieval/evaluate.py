@@ -43,11 +43,30 @@ def load_docs(paths: list[Path]) -> list[Doc]:
     return list(docs.values())
 
 
-def score(index: HybridIndex, k: int = 8, configs: dict | None = None) -> dict:
+def needs_search(build: Path) -> dict[str, str]:
+    """The questions this build can't answer straight from its records: id -> what the app
+    asks search. Search is never asked the others, so they say nothing about it: they were
+    84 of the 92 questions that decided whether December's builds could publish."""
+    from irminsul.engine.engine import Engine
+    from irminsul.engine.entities import EntityStore
+
+    engine = Engine(EntityStore.load(build), None, None)
+    return {
+        i.id: engine.with_full_names(i.question)
+        for i in load()
+        if engine.ask(i.question).route == "no_index"
+    }
+
+
+def score(
+    index: HybridIndex, k: int = 8, configs: dict | None = None, only: dict[str, str] | None = None
+) -> dict:
     # Skip questions whose gold docs are not in this index (e.g. CI builds have no local
     # team notes): those measure corpus coverage, not retrieval.
     indexed = {c.doc_id for c in index.chunks}
     answerable = [i for i in load() if i.expect != Expect.REFUSE and i.gold_doc_ids]
+    if only is not None:
+        answerable = [i for i in answerable if i.id in only]
     items = [i for i in answerable if set(i.gold_doc_ids) & indexed]
     report: dict = {
         "questions": len(items),
@@ -62,7 +81,8 @@ def score(index: HybridIndex, k: int = 8, configs: dict | None = None) -> dict:
         misses: list[dict] = []  # which questions failed and what came back instead
         by_cat: dict[str, list[int]] = defaultdict(list)
         for item in items:
-            hits, ms = timed_search(index, item.question, k=k, **cfg, **_story(item))
+            asked = (only or {}).get(item.id, item.question)
+            hits, ms = timed_search(index, asked, k=k, **cfg, **_story(item))
             latencies.append(ms)
             ranked_docs = list(dict.fromkeys(h.chunk.doc_id for h in hits))
             gold = set(item.gold_doc_ids) & indexed  # gold docs this index can find

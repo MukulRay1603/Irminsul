@@ -67,6 +67,9 @@ jobs:
           import json
           r = json.load(open('live-eval.json'))
           print(f\"### Live eval: {r['passed']}/{r['scored']} passed ({r['pass_rate']:.1%})\")
+          for name, g in r['groups'].items():
+              print(f\"- {name}: {g['passed']}/{g['scored']}\")
+          print()
           print(f\"Asked {r['asked']}, not scored {r['not_scored']}, errors {r['errors']}.\")
           for f in r['failures'][:30]:
               print(f\"- {f['id']}: {f.get('problems') or f.get('error') or f.get('route')}\")

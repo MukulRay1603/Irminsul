@@ -387,15 +387,23 @@ def fetch_quests(
     return kept, dropped
 
 
+def _is_guide_for(url: str, name: str) -> bool:
+    """The guide's name is the character's, or part of it ("kazuha" for "Kaedehara Kazuha")."""
+    guide = set(url.rstrip("/").rsplit("/", 1)[1].removesuffix("-quickguide").split("-"))
+    words = set(slugify(name).split("-"))
+    return guide <= words or words <= guide
+
+
 def curated_guides(builds: str) -> dict[str, tuple[str, str]]:
-    """Each section of the team's build file that cites a KQM quick guide:
-    section -> (guide URL, date the team last checked it)."""
+    """Each section of the team's build file that cites that character's own KQM quick guide:
+    section -> (guide URL, date the team last checked it). A section can cite a teammate's
+    guide for one team: read as its own, that once gave Vesna all of Vodyanitsa's build."""
     found: dict[str, tuple[str, str]] = {}
     section = None
     for line in builds.splitlines():
         if line.startswith("## "):
             section = line[3:].strip()
-        elif section and (m := _KQM_GUIDE.search(line)):
+        elif section and (m := _KQM_GUIDE.search(line)) and _is_guide_for(m.group(), section):
             checked = re.search(r"\d{4}-\d{2}-\d{2}", line[m.end() :])
             found[section] = (m.group(), checked.group() if checked else "")
     return found
@@ -538,11 +546,20 @@ def keep_planner(planner: dict, previous: Path | None, held: Container[str]) -> 
 
 
 def carried_docs(previous: Path | None, sources: tuple[str, ...], live: str | None) -> list[Doc]:
-    """Docs of the slow sources this build didn't read, from the last published build."""
+    """Docs of the slow sources this build didn't read, from the last published build, minus
+    any build page read from another character's guide."""
     prefixes = tuple(p for s, p in CARRIED.items() if s not in sources)
     if not prefixes:
         return []
-    return previous_docs(previous, lambda d: d.doc_id.startswith(prefixes), live)
+
+    def wanted(d: Doc) -> bool:
+        if not d.doc_id.startswith(prefixes):
+            return False
+        guide = _KQM_GUIDE.match(d.source.url) if d.doc_id.startswith("auto-builds/") else None
+        owner = d.doc_id.split("/", 1)[1].split("#")[0]
+        return guide is None or _is_guide_for(guide.group(), owner)
+
+    return previous_docs(previous, wanted, live)
 
 
 def fact_checks(

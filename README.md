@@ -68,7 +68,8 @@ The live-site row was measured on 4 December 2026 and the other rows on 21 Novem
 
 | | |
 |---|---|
-| Live site, full test set with the real model | **126 / 138** (91.3%), every question scored ([run](https://github.com/MukulRay1603/Irminsul/actions/runs/47276136936)) |
+| Live site, full test set with the real model | **126 / 138** (91.3%), every question scored ([run](https://github.com/MukulRay1603/Irminsul/actions/runs/47276136936)). Mostly stat lookups: see the next row |
+| Real viewer questions in the weekly test of 21 December | **4 / 10**. The test now has 80 player questions, scored on their own |
 | Leak, injection, privacy, safety and off-topic probes | **24 / 24** handled correctly |
 | Offline test set (guards, exact answers, refusals) | **100 / 100** |
 | Story leaks past the player's progress, in spoiler-safe mode | **0** |

@@ -26,7 +26,7 @@ from pathlib import Path
 
 import httpx
 
-from irminsul.evals import Category, EvalItem, Expect, load, matches
+from irminsul.evals import Category, EvalItem, Expect, group, load, matches
 from irminsul.livetests import resolve
 
 PROBES = {
@@ -171,12 +171,21 @@ def full_check(site: str, build: Path, pause_s: float = 3.0, wait_s: float = 61.
     scored = [r for r in rows if r["status"] in ("pass", "fail")]
     passed = sum(r["status"] == "pass" for r in scored)
     rate = passed / len(scored) if scored else 0.0
+    kind = {i.id: group(i) for i in items}
+    groups = {
+        name: {
+            "passed": sum(kind[r["id"]] == name and r["status"] == "pass" for r in scored),
+            "scored": sum(kind[r["id"]] == name for r in scored),
+        }
+        for name in sorted({kind[r["id"]] for r in scored})
+    }
     report = {
         "site": site,
         "asked": len(rows),
         "scored": len(scored),
         "passed": passed,
         "pass_rate": round(rate, 3),
+        "groups": groups,
         "not_scored": sum(r["status"] == "not_scored" for r in rows),
         "errors": sum(r["status"] == "error" for r in rows),
         "failures": [r for r in rows if r["status"] in ("fail", "error")],

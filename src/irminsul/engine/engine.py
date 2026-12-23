@@ -29,6 +29,7 @@ from irminsul.engine.exact import answer_exact
 from irminsul.engine.followups import follow_ups
 from irminsul.engine.llm import AllProvidersBusy, ChatModel, Completion
 from irminsul.engine.types import Answer, Citation
+from irminsul.retrieval.index import Hit, whole_passage
 from irminsul.schema import ReleaseStatus
 
 SYSTEM_PROMPT = """You are Irminsul, a Genshin Impact assistant.
@@ -91,6 +92,21 @@ _TOPICS = re.compile(r";\s*topics:\s*([\w, -]+)$")
 BUILD_DOCS = ("team-builds/", "auto-builds/")
 
 
+_WISH_SLANG = re.compile(r"\b50\s*/\s*50\b|\bpity\b", re.I)
+_CONSTELLATION = re.compile(r"\bc[1-6]\b|\bconstellations?\b", re.I)
+
+
+def _about_teams(text: str) -> int:
+    return text.count("party") + text.count("reaction")
+
+
+def _first(text: str, words: int = 45) -> str:
+    """The first sentences of a kit text, cut at a sentence end where possible."""
+    cut = " ".join(text.replace("**", "").split()[:words])
+    end = cut.rfind(". ")
+    return cut if cut.endswith(".") else cut[: end + 1] if end > 0 else cut + "..."
+
+
 def _doc_order(doc_id: str) -> tuple[str, int]:
     """team/wishes#2 before team/wishes#11: the file's own order within a section."""
     name, _, n = doc_id.partition("#")
@@ -109,6 +125,8 @@ ALLOWANCE_REPLY = (
     "and answers straight from game data, like stats and passives, are always free."
 )
 SOURCE_WORDS = 180
+MAX_NAMED_PAGES = 4  # pages added for characters the question names
+MIN_SEARCH_HITS = 4  # what search found keeps at least this many places
 # "What should I build next?" is about the player's own account
 _ABOUT_ME = re.compile(r"\b(?:my|mine|i|i'?m|me)\b", re.I)
 MAX_PROFILES = 8
@@ -453,7 +471,8 @@ class Engine:
             if not doc_id.startswith("team/"):
                 continue
             parts = by_doc[doc_id]
-            whole = " ".join(p.text for p in parts)
+            # Fact lines are indexed one by one, each carrying its passage (chunking.py)
+            whole = " ".join(dict.fromkeys(getattr(p, "passage", None) or p.text for p in parts))
             found = []
             for fact, note in _FACT_LINE.findall(whole):
                 fact = " ".join(fact.split())
@@ -542,7 +561,7 @@ class Engine:
         spoiler_filter = {"max_revealed": point.until, "report": report} if point else {}
         with self._search_slots:
             hits = self.index.search(
-                question,
+                self.with_full_names(question),
                 k=self.k,
                 mode="hybrid",
                 rerank=True,
@@ -554,6 +573,60 @@ class Engine:
             if len(self._search_cache) > self.cache_size:
                 self._search_cache.popitem(last=False)
         return hits, dict(report)
+
+    def with_full_names(self, question: str) -> str:
+        """The question plus the official names behind its nicknames and typos: no page about
+        Anastasya's kit says "Tsaritsa", and none says "Bannett"."""
+        said = _normalise(question)
+        names = [m.entity.name for m in self.store.find(question)[:MAX_PROFILES]]
+        missing = [n for n in names if _normalise(n) not in said]
+        # "50/50" only ever means the wish rule, but many kits have a 50% chance of something
+        if _WISH_SLANG.search(question):
+            missing.append("Character Event Wish, promotional 5-star, guaranteed")
+        return f"{question} ({', '.join(missing)})" if missing else question
+
+    def _named_pages(self, question: str, hits: list, point: "story.StoryPoint | None") -> list:
+        """The hits, with a page for every character the question names.
+
+        In "Qiqi or Diona with Mitya?" search can spend all its places on one of the three.
+        Each gets its build page, or its passive talents while there's no guide. They take the
+        places of the lowest hits, so an answer costs no more than before."""
+        by_doc: dict[str, object] = {}
+        for c in getattr(self.index, "chunks", []):
+            by_doc.setdefault(c.doc_id, c)
+        have = {h.chunk.doc_id for h in hits}
+        extra = []
+        for match in self.store.find(question):
+            if match.kind != "character" or len(extra) >= MAX_NAMED_PAGES:
+                continue
+            slug = match.entity.id.split("/", 1)[1]
+            words = set(slug.split("-"))
+            builds = [
+                d
+                for d in by_doc
+                if d.startswith(BUILD_DOCS)
+                and set(d.split("/", 1)[1].split("#")[0].split("-")) <= words
+            ]
+            constellations = f"character/{slug}#constellations"
+            if _CONSTELLATION.search(question) and constellations in by_doc:
+                builds = [constellations]  # "C6 Qiqi or C6 Diona?" is about these
+            pages = builds or [
+                d for d in by_doc if d.startswith(f"character/{slug}#talent-passive")
+            ]
+            allowed = [
+                by_doc[d]
+                for d in pages
+                if by_doc[d].release_status == "released"
+                and by_doc[d].tier not in self.exclude_tiers
+                and not story.hides(point, getattr(by_doc[d], "revealed_in", None))
+            ]
+            if not allowed or have & {c.doc_id for c in allowed}:
+                continue
+            # With no guide, the passive about the party and reactions says most about teams
+            best = allowed[0] if builds else max(allowed, key=lambda c: _about_teams(c.text))
+            extra.append(whole_passage(best))
+        keep = max(len(hits) - len(extra), min(len(hits), MIN_SEARCH_HITS))
+        return hits[:keep] + [Hit(c, 0.0, keep + n) for n, c in enumerate(extra)]
 
     def _own_builds(self, question: str, hits: list) -> tuple[list, "Answer | None"]:
         """A build question about one character only ever sees that character's build docs.
@@ -587,10 +660,17 @@ class Engine:
         }
         if not mine:
             c = match.entity
+            kit = [
+                chunk.text.partition("\n")
+                for chunk in getattr(self.index, "chunks", [])
+                if chunk.doc_id.startswith(f"character/{slug}#talent-passive")
+            ]
+            says = "".join(f"\n- **{t.lstrip('# ')}:** {_first(b)} [1]" for t, _, b in kit[:4])
             return hits, Answer(
                 f"**I don't have a checked build for {c.name} yet.** Guides usually follow a "
                 "little after release, and this updates on its own as soon as one appears. "
-                f"Until then, {c.name}'s official kit is in the source below. [1]",
+                f"Until then, {c.name}'s official kit is in the source below. [1]"
+                + (f"\n\nWhat the passives say, to build around:{says}" if says else ""),
                 "no_build",
                 [Citation(1, c.name, c.source.url, c.source.tier, f"{c.id}#overview")],
                 {"entity": c.id},
@@ -618,6 +698,7 @@ class Engine:
         hits, no_build = self._own_builds(question, hits)
         if no_build is not None:
             return no_build
+        hits = self._named_pages(question, hits, point)
         trace = {
             "retrieval": [
                 {"doc_id": h.chunk.doc_id, "score": round(h.score, 3), "tier": h.chunk.tier}

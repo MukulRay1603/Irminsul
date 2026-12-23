@@ -102,6 +102,33 @@ def test_one_issue_when_stuck_and_it_closes_itself(monkeypatch, last, first, ope
     assert did == expected
 
 
+@pytest.mark.parametrize(
+    ("last", "open_issue", "expected"),
+    [("23T01", None, []), ("20T01", None, ["create"]), ("20T01", 7, [])],
+)
+def test_checks_that_stop_starting_are_noticed(monkeypatch, last, open_issue, expected):
+    did = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, 9, tzinfo=UTC)
+
+    def gh(*args):
+        if args[0] == "issue":
+            did.append(args[1])
+            return ""
+        if "/issues" in args[1]:
+            return json.dumps([{"number": open_issue, "title": verdict.TITLE}] * bool(open_issue))
+        return json.dumps({"workflow_runs": [run(1, last)]})
+
+    monkeypatch.setattr(verdict, "datetime", Clock)
+    monkeypatch.setattr(verdict, "_gh", gh)
+    monkeypatch.setattr("sys.argv", ["verdict", "--repo", "o/r", "--watch"])
+    verdict.main()
+    assert did == expected
+
+
 def test_workflow_and_verdict_agree_on_names():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     assert jobs[verdict.JOB]["continue-on-error"] is True

@@ -83,6 +83,14 @@ class Hit:
     rank: int
 
 
+def whole_passage(chunk: Chunk) -> Chunk:
+    """The passage a single-line chunk was cut from; any other chunk as it is."""
+    if chunk.passage is None:
+        return chunk
+    chunk_id = chunk.chunk_id.rpartition(".")[0]
+    return chunk.model_copy(update={"chunk_id": chunk_id, "text": chunk.passage, "passage": None})
+
+
 class HybridIndex:
     def __init__(
         self, chunks: list[Chunk], vectors: np.ndarray, bm25: bm25s.BM25, embed_model: str
@@ -238,7 +246,19 @@ class HybridIndex:
             ranked = sorted(zip(order, scores, strict=True), key=lambda x: x[1], reverse=True)
         else:
             ranked = [(i, fused[i]) for i in order]
-        return [Hit(self.chunks[i], float(s), r) for r, (i, s) in enumerate(ranked[:k])]
+        hits: list[Hit] = []
+        passages_seen: set[str] = set()
+        for i, s in ranked:
+            chunk = self.chunks[i]
+            if chunk.passage is not None:  # found by one line, read as the whole passage
+                chunk = whole_passage(chunk)
+                if chunk.chunk_id in passages_seen:
+                    continue
+                passages_seen.add(chunk.chunk_id)
+            hits.append(Hit(chunk, float(s), len(hits)))
+            if len(hits) == k:
+                break
+        return hits
 
 
 def timed_search(index: HybridIndex, query: str, **kwargs) -> tuple[list[Hit], float]:

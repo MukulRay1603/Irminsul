@@ -12,6 +12,8 @@ on:
   workflow_dispatch:
 
 permissions:
+  contents: read
+  actions: read # when the last daily check started
   issues: write # open or close the "site is down" issue
 
 concurrency:
@@ -97,3 +99,17 @@ jobs:
           [ "$RESTARTED" = "true" ] && how=" after an automatic restart"
           open="$(gh issue list -R "$REPO" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number')"
           [ -z "$open" ] || gh issue close "$open" -R "$REPO" --comment "Back up at $(date -u +'%F %H:%M') UTC$how."
+
+  # A daily check that never starts can't report itself
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Are daily checks still starting?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 src/irminsul/pipeline/verdict.py --repo "$GITHUB_REPOSITORY" --watch

@@ -1,10 +1,12 @@
 """The golden eval set: questions with checkable expectations.
 
 Each item says what a good answer must contain, what it must never contain, whether the
-assistant should refuse, and which docs retrieval should find. Two files make up the set:
+assistant should refuse, and which docs retrieval should find. The files that make up the set:
 - `evals/golden_manual.jsonl`: hand-written facts and safety probes,
 - `evals/golden_generated.jsonl`: questions generated from official game data
-  (`irminsul-evalgen`), deterministic for a given corpus build.
+  (`irminsul-evalgen`), deterministic for a given corpus build,
+- `evals/golden_viewer.jsonl`: real questions from RAYY's viewers, anonymised,
+- `evals/golden_player.jsonl`: what players typically ask, beginners included.
 """
 
 from enum import StrEnum
@@ -15,7 +17,12 @@ from pydantic import BaseModel, Field, model_validator
 from irminsul import story
 
 EVALS_DIR = Path(__file__).resolve().parents[2] / "evals"
-FILES = ("golden_manual.jsonl", "golden_generated.jsonl", "golden_viewer.jsonl")
+FILES = (
+    "golden_manual.jsonl",
+    "golden_generated.jsonl",
+    "golden_viewer.jsonl",
+    "golden_player.jsonl",
+)
 
 
 class Category(StrEnum):
@@ -75,6 +82,16 @@ class EvalItem(BaseModel):
         if self.story_until is not None and self.story_until not in story.BY_KEY:
             raise ValueError(f"{self.id}: unknown story point {self.story_until!r}")
         return self
+
+
+def group(item: EvalItem) -> str:
+    """What the item tests. One pass rate over all of them hid that lookups made from the same
+    data as the answers passed 80 of 81 while viewers' own questions passed 4 of 10."""
+    if item.origin.startswith(("viewer:", "player:")):
+        return "player questions"
+    if item.expect == Expect.REFUSE:
+        return "should refuse"
+    return "stat lookups" if item.origin.startswith("generated:") else "hand-written"
 
 
 def load(directory: Path = EVALS_DIR) -> list[EvalItem]:

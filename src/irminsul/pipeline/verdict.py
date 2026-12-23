@@ -4,6 +4,9 @@ A check that can't finish (a source is down, a gate held the build) is not an em
 site keeps serving its last good data and the next check tries again. So one bad run doesn't
 fail the workflow or open an issue. This does, once:
 - no check has finished for STUCK_AFTER: open one issue naming the steps that failed,
+- no check has even started for SILENT_AFTER: the same issue. GitHub can run schedules hours
+  late or drop them, and a check that never starts can't report itself, so the uptime check
+  asks (`--watch`),
 - a check finishes again: close that issue.
 
 "Finished" means the job reached its last step, FINISHED: it published, found nothing new, or
@@ -14,6 +17,7 @@ the project is what broke.
 
 Usage (GitHub Actions):
     python src/irminsul/pipeline/verdict.py --repo owner/name --run-id 123 [--dry-run]
+    python src/irminsul/pipeline/verdict.py --repo owner/name --watch [--dry-run]
 """
 
 import argparse
@@ -27,6 +31,7 @@ WORKFLOW = "corpus-update.yml"
 JOB = "update"
 FINISHED = "Check finished"
 STUCK_AFTER = timedelta(days=3)
+SILENT_AFTER = timedelta(days=2)  # checks are due twice a day
 TITLE = "Daily corpus check is stuck"
 
 
@@ -86,7 +91,9 @@ def _summary(text: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--run-id", type=int, required=True)
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--run-id", type=int, help="the check that just ended")
+    what.add_argument("--watch", action="store_true", help="are checks still starting?")
     parser.add_argument("--dry-run", action="store_true", help="say what it would do")
     args = parser.parse_args()
     api = f"repos/{args.repo}/actions"
@@ -99,9 +106,6 @@ def main() -> None:
             path = f"{api}/workflows/{WORKFLOW}/runs?branch=main&per_page=100&page={page}"
             yield from json.loads(_gh("api", path))["workflow_runs"]
 
-    current = json.loads(_gh("api", f"{api}/runs/{args.run_id}"))
-    mine = jobs(args.run_id)
-    done = finished(current, lambda _: mine)
     issues = json.loads(_gh("api", f"repos/{args.repo}/issues?state=open&per_page=100"))
     is_open = [str(i["number"]) for i in issues if i["title"].startswith(TITLE)]
 
@@ -111,6 +115,23 @@ def main() -> None:
         else:
             _gh(*command, "-R", args.repo)
 
+    if args.watch:
+        last = next(history(), None)
+        if last is None or datetime.now(UTC) - _when(last) < SILENT_AFTER:
+            print("Checks are starting on schedule.")
+        elif not is_open:
+            body = (
+                f"No daily check has started since {_when(last):%Y-%m-%d %H:%M} UTC, though two "
+                "a day are due. GitHub may have dropped or switched off the schedule. Starting "
+                "one by hand (Actions, Daily corpus check, Run workflow) also shows whether it "
+                "works. This issue closes by itself when a check finishes."
+            )
+            act("issue", "create", "--title", TITLE, "--body", body)
+        return
+
+    current = json.loads(_gh("api", f"{api}/runs/{args.run_id}"))
+    mine = jobs(args.run_id)
+    done = finished(current, lambda _: mine)
     if done:
         _summary("**Check finished.**")
         for number in is_open:

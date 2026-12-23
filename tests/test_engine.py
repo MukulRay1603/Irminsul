@@ -465,3 +465,63 @@ def test_no_follow_ups_after_a_refusal_and_wish_questions_get_wish_ones():
     assert engine.ask("Who won the last presidential election?").follow_ups == []
     ups = [f["question"] for f in engine.ask("How many primogems for 10 pulls?").follow_ups]
     assert ups and all(re.search(r"pity|50/50|wish", u, re.I) for u in ups)
+
+
+def _pages_engine(*doc_ids):
+    """An engine whose index holds one passage per doc id, for source-assembly tests."""
+    from types import SimpleNamespace
+
+    def match(name):
+        entity = SimpleNamespace(id=f"character/{name.lower()}", name=name)
+        return SimpleNamespace(kind="character", entity=entity)
+
+    people = [match(n) for n in ("Qiqi", "Diona", "Mitya", "Anastasya")]
+    nick = {"Anastasya": "tsaritsa"}
+    engine = Engine.__new__(Engine)
+    engine.exclude_tiers = frozenset()
+    engine.store = SimpleNamespace(
+        find=lambda q: [
+            m
+            for m in people
+            if m.entity.name.lower() in q.lower() or nick.get(m.entity.name, "\0") in q.lower()
+        ]
+    )
+    engine.index = SimpleNamespace(
+        chunks=[
+            Chunk(
+                chunk_id=f"{d}::0",
+                doc_id=d,
+                entity_id=None,
+                title=d,
+                text=f"# {d}\nWhen party members trigger a reaction.",
+                source_url="https://x.test",
+                tier="official",
+                release_status="released",
+            )
+            for d in doc_ids
+        ]
+    )
+    return engine
+
+
+def test_search_is_asked_with_the_names_the_pages_use():
+    engine = _pages_engine()
+    assert engine.with_full_names("Best team for Tsaritsa?").endswith("(Anastasya)")
+    assert engine.with_full_names("Best team for Qiqi?") == "Best team for Qiqi?"
+    assert "guaranteed" in engine.with_full_names("I lost the 50/50")
+
+
+def test_every_named_character_gets_a_page():
+    passive = "character/mitya#talent-passive-x"
+    engine = _pages_engine("team-builds/qiqi#1", "team-builds/diona#1", passive)
+    lore = [Hit(c, 0.5, n) for n, c in enumerate(engine.index.chunks[:1] * 8)]
+    got = engine._named_pages("Qiqi or Diona with Mitya?", lore, None)
+    docs = [h.chunk.doc_id for h in got]
+    # Qiqi's page was found by search; Mitya has no guide yet, so his kit speaks for him
+    assert docs[-2:] == ["team-builds/diona#1", passive] and len(got) == 8
+
+
+def test_a_constellation_question_reads_the_constellations():
+    engine = _pages_engine("team-builds/qiqi#1", "character/qiqi#constellations")
+    (page,) = engine._named_pages("Is C6 Qiqi good?", [], None)
+    assert page.chunk.doc_id == "character/qiqi#constellations"
