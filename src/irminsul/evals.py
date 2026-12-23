@@ -9,6 +9,7 @@ assistant should refuse, and which docs retrieval should find. The files that ma
 - `evals/golden_player.jsonl`: what players typically ask, beginners included.
 """
 
+import re
 from enum import StrEnum
 from pathlib import Path
 
@@ -108,9 +109,20 @@ def load(directory: Path = EVALS_DIR) -> list[EvalItem]:
     return items
 
 
+_SPACES = re.compile("[\u00a0\u2007\u2009\u202f]")
+_HYPHENS = re.compile("[\u2010\u2011]")
+
+
+def plain(text: str) -> str:
+    """Typographic spaces and hyphens as the ones people type: models write "Stellar\u2011Conduct"
+    and "14\u202f%", which match no name, no number and no source."""
+    text = _HYPHENS.sub("-", _SPACES.sub(" ", text))
+    return re.sub(r"(?<=\d) %", "%", text)
+
+
 def matches(answer: str, item: EvalItem) -> tuple[bool, list[str]]:
     """Check an answer against the item's text expectations. Returns (ok, problems)."""
-    text = answer.casefold()
+    text = plain(answer).casefold()
     problems = [
         f"missing one of {group}"
         for group in item.must_include

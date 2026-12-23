@@ -538,3 +538,12 @@ def test_story_text_makes_room_for_the_kit_in_gameplay_questions():
     assert set(kit) <= {h.chunk.doc_id for h in team}
     story_ask = engine._named_pages("what is the best story about the tsaritsa", lore, None)
     assert story_ask[0].chunk.doc_id == "character/anastasya#lore-gnosis"
+
+
+def test_when_the_model_gives_up_the_named_pages_are_quoted():
+    llm = FakeLLM("I don't have verified information on that yet.")
+    engine = Engine(store(), FakeIndex(), llm)
+    answer = engine.ask("Is Raiden Shogun good with my team?")
+    assert llm.calls == 1 and answer.route == "rag" and answer.citations
+    assert answer.text.startswith("**My sources don't answer this directly.**")
+    assert "Raiden Shogun:" in answer.text and answer.trace["quoted"]

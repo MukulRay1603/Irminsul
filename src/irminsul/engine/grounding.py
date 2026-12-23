@@ -31,6 +31,8 @@ MIN_CHECKED_WORDS = 3  # "Rarity: 5-star" is too short for word overlap to mean 
 # Below this a sentence is removed. Claims a source doesn't make score 0.33 or less;
 # between here and MIN_OVERLAP it stays, marked in the page, if its names and numbers hold.
 REMOVE_BELOW = 0.4
+# The model's own reasoning, with no source: "Therefore a C6 in 100 pulls is plausible"
+CONCLUSION = re.compile(r"\W*(?:therefore|thus|hence|so|conclusion|overall|in short)\b", re.I)
 HARD_FAILURES = {"number", "name", "element"}
 ELEMENTS = "anemo|geo|electro|dendro|hydro|pyro|cryo"
 PARTIAL_NOTE = "I could only verify part of an answer to this. Here's what the sources state:"
@@ -156,6 +158,15 @@ def split(answer: str) -> list[tuple[str, list[int]]]:
     return out
 
 
+LABEL = re.compile(r"\b[cr]([1-6])\b", re.I)  # C6, R5
+# What the sources leave out can't be found in them
+ABSENCE = re.compile(
+    r"\bno (?:\w+ )?sources?\b|\b(?:sources?|guides?|excerpts?)\b[^.]{0,40}"
+    r"\b(?:do|does|did)(?: not|n't)\b|\bnot (?:listed|mentioned|covered|stated)\b",
+    re.I,
+)
+
+
 def _check(text: str, source: str) -> tuple[bool, str | None, float, list[str]]:
     missing = sorted(_numbers(text) - _numbers(source))
     words = _stems(text)
@@ -194,25 +205,34 @@ def check(
     answer: str,
     sources: dict[int, str],
     named: Callable[[str], list[tuple[str, str | None]]] | None = None,
+    question: str = "",
 ) -> dict:
     """Grounding report for an answer, given the source text for each citation number.
 
-    `named` finds the game records a sentence names (see `_records`).
+    `named` finds the game records a sentence names (see `_records`). A player's own "C6" or
+    "R5" in the `question` may be repeated: it says what they have, and no source states that.
+    Bare numbers get no such pass ("is soft pity 66?" must not make 66 true).
     """
+    given = {m.group(0).casefold() for m in LABEL.finditer(question)}
+
+    def own(text: str) -> str:
+        return LABEL.sub(lambda m: "" if m.group(0).casefold() in given else m.group(0), text)
+
     sentences: list[Sentence] = []
     everything = "\n".join(sources.values())
     for i, (raw, cites) in enumerate(split(answer)):
         s = Sentence(i, _plain(raw), [n for n in cites if n in sources], raw=raw)
         if s.cites:
             ok, s.reason, overlap, s.missing_numbers = _check(
-                s.text, "\n".join(sources[n] for n in s.cites)
+                own(s.text), "\n".join(sources[n] for n in s.cites)
             )
             s.status, s.overlap = ("supported" if ok else "unsupported"), round(overlap, 2)
             cited = "\n".join(sources[n] for n in s.cites)
-            if named and (wrong := _records(s.text, cited, named(s.text))):
+            wrong = _records(s.text, cited, named(s.text)) if named else None
+            if wrong and not (wrong == "name" and ABSENCE.search(s.text)):
                 s.status, s.reason = "unsupported", wrong
         elif _factual(s.text):
-            ok, _, overlap, s.missing_numbers = _check(s.text, everything)
+            ok, _, overlap, s.missing_numbers = _check(own(s.text), everything)
             s.overlap = round(overlap, 2)
             s.status, s.reason = ("supported", None) if ok else ("uncited", "no_citation")
             if named and (wrong := _records(s.text, everything, named(s.text))):
@@ -245,6 +265,8 @@ def _fails(s: dict, strict: bool) -> bool:
     if s["status"] not in ("unsupported", "uncited"):
         return False
     if s["reason"] in HARD_FAILURES or s["missing_numbers"]:
+        return True
+    if s["status"] == "uncited" and CONCLUSION.match(s["text"]) and not ABSENCE.search(s["text"]):
         return True
     return strict and s["overlap"] is not None and s["overlap"] < REMOVE_BELOW
 

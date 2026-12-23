@@ -26,9 +26,11 @@ from irminsul.engine import calc, grounding, guards, language, pulls
 from irminsul.engine.cards import pct
 from irminsul.engine.entities import EntityStore, Match
 from irminsul.engine.exact import answer_exact
+from irminsul.engine.focus import best_line, focus
 from irminsul.engine.followups import follow_ups
 from irminsul.engine.llm import AllProvidersBusy, ChatModel, Completion
 from irminsul.engine.types import Answer, Citation
+from irminsul.evals import plain
 from irminsul.retrieval.index import Hit, whole_passage
 from irminsul.schema import ReleaseStatus
 
@@ -40,7 +42,10 @@ Rules:
   two characters fits a team), explain what the sources say about each option and how it
   relates to the question, and say plainly what the sources don't state. If the sources are
   about something else entirely, reply with exactly: I don't have verified information on
-  that yet. If they cover even part of the question, answer that part.
+  that yet. If they cover even part of the question, answer that part: when a source is about
+  a character, weapon or set the question names, never use that reply.
+- When the player lists options ("X or Y?", a roster), name every option and say what its own
+  source says that bears on the choice: its element, its reactions, its teams, its role.
 - A quest's objectives answer how to start or do it: give them in order, starting with the
   first, and say if the source doesn't state an unlock requirement.
 - Use nothing from memory, even if you are sure of it: every sentence is checked against its
@@ -165,7 +170,7 @@ _ALT_CITATION = re.compile(r"【\s*(\d+)[^】]*】")
 
 
 def normalise_citations(text: str) -> str:
-    return _ALT_CITATION.sub(r"[\1]", text)
+    return _ALT_CITATION.sub(r"[\1]", plain(text))
 
 
 def official_profile(match: Match) -> tuple[str, str, str] | None:
@@ -757,7 +762,7 @@ class Engine:
             for n, h in enumerate(hits, 1)
         ]
         texts = {
-            c.n: f"{c.title}\n" + " ".join(h.chunk.text.split()[:SOURCE_WORDS])
+            c.n: f"{c.title}\n" + focus(h.chunk.text, question, SOURCE_WORDS)
             for c, h in zip(citations, hits, strict=True)
         }
         # The basic facts of every character, weapon or set the question names, so the model
@@ -792,10 +797,47 @@ class Engine:
         llm = self.llm if allow_llm else None
         if llm is None:
             return Answer(NO_SOURCES_REPLY, "no_llm", citations, trace)
-        return _Prepared(messages, citations, trace, llm, texts, lang)
+        return _Prepared(messages, citations, trace, llm, texts, lang, question)
 
     def _named(self, text: str) -> list[tuple[str, str | None]]:
         return [(m.entity.name, getattr(m.entity, "element", None)) for m in self.store.find(text)]
+
+    def _from_the_pages(self, prepared: "_Prepared") -> tuple[str, list[Citation]] | None:
+        """What the sources say about each character, weapon or set the question names, quoted.
+
+        For when the model gives up, or nothing it wrote holds up, with their pages in hand:
+        a player asking about someone gets what is known, and is told what isn't."""
+        if prepared.lang:
+            return None
+        lines, cited = [], []
+        for match in self.store.find(prepared.question)[:MAX_NAMED_PAGES]:
+            slug = match.entity.id.split("/", 1)[1]
+            mine = [
+                c
+                for c in prepared.citations
+                if c.doc_id.split("#")[0].split("/", 1)[-1] in (slug, f"characters/{slug}")
+            ]
+            if not mine:
+                continue
+            # Its guide first, then the kit part that says most about teams; the bare profile
+            # only when there's nothing else
+            best = min(
+                mine,
+                key=lambda c: (
+                    not c.doc_id.startswith(BUILD_DOCS),
+                    c.doc_id.endswith("#overview"),
+                    -_about_teams(prepared.sources[c.n]),
+                    c.n,
+                ),
+            )
+            body = prepared.sources[best.n].partition("\n")[2]
+            said = _first(best_line(body, prepared.question))
+            lines.append(f"- **{match.entity.name}:** {said} [{best.n}]")
+            cited.append(best)
+        if not lines:
+            return None
+        head = "**My sources don't answer this directly.** Here's what they do say:"
+        return f"{head}\n\n" + "\n".join(lines), cited
 
     def _finish_rag(self, prepared: "_Prepared", completion: Completion) -> Answer:
         text = normalise_citations(completion.text)
@@ -803,13 +845,15 @@ class Engine:
         text, output_flags = guards.check_output(text, [c.url for c in prepared.citations])
         # Every sentence against its source: what fails is removed, not just marked
         named = None if prepared.lang else self._named
-        report = grounding.check(text, prepared.sources, named)
+        report = grounding.check(text, prepared.sources, named, prepared.question)
         text, removed = grounding.enforce(text, report, strict=not prepared.lang)
         if removed:
             output_flags = [*output_flags, "unverified"]
-            report = grounding.check(text, prepared.sources, named)
+            report = grounding.check(text, prepared.sources, named, prepared.question)
         if not text or _NOTHING_VERIFIED.match(text):
             trace = {**prepared.trace, "removed": removed, "output_guard": ["unverified"]}
+            if quoted := self._from_the_pages(prepared):
+                return Answer(quoted[0], "rag", quoted[1], {**trace, "quoted": True})
             return Answer(NO_SOURCES_REPLY, "rag_empty", trace=trace)
         used = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
         cited = [c for c in prepared.citations if c.n in used]
@@ -843,6 +887,7 @@ class _Prepared:
     llm: ChatModel
     sources: dict[int, str]  # citation number -> the source text the model was given
     lang: str | None = None  # the language the answer was written in, if not English
+    question: str = ""
 
 
 def _cache_key(question: str, point: story.StoryPoint | None) -> str:
