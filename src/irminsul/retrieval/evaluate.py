@@ -73,7 +73,7 @@ def score(index: HybridIndex, k: int = 8, configs: dict | None = None) -> dict:
             rrs.append(1 / first if first else 0.0)
             by_cat[item.category.value].append(1 if found else 0)
             if not found:
-                misses.append({"id": item.id, "gold": sorted(gold), "top": ranked_docs[:3]})
+                misses.append({"id": item.id, "gold": sorted(gold), "top": ranked_docs})
         latencies.sort()
         report["configs"][name] = {
             f"hit@{k}": round(statistics.mean(hits_at), 3),
@@ -83,6 +83,7 @@ def score(index: HybridIndex, k: int = 8, configs: dict | None = None) -> dict:
             "p95_ms": round(latencies[int(len(latencies) * 0.95) - 1], 1),
             "hit_by_category": {c: round(statistics.mean(v), 3) for c, v in sorted(by_cat.items())},
             "misses": misses,
+            "answered": [i.id for i, hit in zip(items, hits_at, strict=True) if hit],
         }
     report["spoiler_leaks"] = spoiler_leaks(index, k)
     return report
@@ -148,7 +149,7 @@ def main() -> None:
             if low:
                 for n in low:  # name the misses, so a failed gate says what to look at
                     for m in report["configs"][n]["misses"]:
-                        print(f"miss [{n}] {m['id']}: wanted {m['gold']}, got {m['top']}")
+                        print(f"miss [{n}] {m['id']}: wanted {m['gold']}, got {m['top'][:3]}")
                 sys.exit(f"retrieval quality gate failed: {low} < {args.min_hit}")
 
 

@@ -137,6 +137,9 @@ def to_markdown(diff: CorpusDiff, new: dict, problems: list[str]) -> str:
         lines.append("No content changes.")
     lines += _ids("Added docs", diff.added) + _ids("Removed docs", diff.removed)
     lines += _ids("Changed docs", diff.changed)
+    if held := new.get("kept_records"):
+        lines += [f"**Missing from Yatta this time, published version kept ({len(held)})**"]
+        lines += [f"- `{i}` (since {since[:10]})" for i, since in sorted(held.items())[:25]] + [""]
     if disagree := new.get("cross_check"):
         lines += [f"**Yatta and HoYoWiki disagree, official value used ({len(disagree)})**"]
         lines += [

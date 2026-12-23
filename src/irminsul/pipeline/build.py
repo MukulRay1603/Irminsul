@@ -13,8 +13,9 @@ import json
 import logging
 import re
 import tomllib
+from collections.abc import Container
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -36,6 +37,7 @@ from irminsul.pipeline.render import (
 )
 from irminsul.schema import (
     SCHEMA_VERSION,
+    ArtifactSet,
     BaseStats,
     Character,
     Doc,
@@ -79,6 +81,15 @@ CARRIED = {"books": "book/", "quests": "quest/", "guides": "auto-builds/"}
 # run: a source outage is the data's problem, not a person's. freshness.py raises an alarm
 # only when a fallback lasts FALLBACK_LIMIT days.
 FALLBACK = {"kqm": "kqm/", "notices": "notice/", "lore": "lore_story"}
+# Yatta sometimes serves a pre-patch copy: the newest characters and sets are missing from its
+# lists (or 404) while its version still says the new patch. A released record we published
+# from Yatta stays as published this long; after that Yatta is believed.
+KEEP_RECORDS = timedelta(days=7)
+RECORDS: dict[str, type[BaseModel]] = {
+    "characters": Character,
+    "weapons": Weapon,
+    "artifact_sets": ArtifactSet,
+}
 _LUNA = re.compile(r"Luna ([IVX]+)")
 _ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX")
 _KQM_GUIDE = re.compile(r"https://keqingmains\.com/q/[\w-]+-quickguide/?")
@@ -215,7 +226,9 @@ def live_version(yatta_version: str | None) -> str | None:
     return f"{v[0]}.{v[1]}" if v else None
 
 
-def stamp_revealed(docs: list[Doc], kept: dict[str, list], changelog: Changelog) -> None:
+def stamp_revealed(
+    docs: list[Doc], kept: dict[str, list], changelog: Changelog, held: Container[str] = ()
+) -> None:
     """Give every doc the version it became public, for story-safe mode.
 
     Entity docs (official or guide) take their entity's version. Docs still undated after
@@ -227,7 +240,9 @@ def stamp_revealed(docs: list[Doc], kept: dict[str, list], changelog: Changelog)
     for kind, category in (("weapons", "weapon"), ("artifact_sets", "reliquary")):
         for record in kept.get(kind, []):
             when[record.id] = changelog.version_of(category, record.game_id) or (
-                changelog.latest() if record.game_id.startswith("hoyowiki:") else None
+                changelog.latest()
+                if record.game_id.startswith("hoyowiki:") or record.id in held
+                else None
             )
     names = {c.name: c.revealed_in for c in characters if c.revealed_in and "(" not in c.name}
     names |= {
@@ -465,6 +480,63 @@ def fallbacks_since(previous: Path | None, failed: set[str], now: datetime) -> d
     return {s: before.get(s, now.isoformat()) for s in sorted(failed)}
 
 
+def kept_records(
+    previous: Path | None, fetched: dict[str, list], now: datetime
+) -> tuple[dict[str, list], dict[str, str]]:
+    """Released records the last build had from Yatta that Yatta left out this time.
+
+    Returns (records by kind, id -> when it was first missing). A renamed record is not
+    missing: its game id is still there. The leak gate checks these like any other record.
+    """
+    path = previous / "manifest.json" if previous else None
+    if path is None or not path.exists():
+        return {}, {}
+    before = json.loads(path.read_text("utf-8")).get("kept_records", {})
+    kept: dict[str, list] = {}
+    since: dict[str, str] = {}
+    for kind, records in fetched.items():
+        rows = previous / f"{kind}.jsonl"
+        if not rows.exists():
+            continue
+        ids, game_ids = {r.id for r in records}, {r.game_id for r in records}
+        for line in rows.read_text("utf-8").splitlines():
+            record = RECORDS[kind].model_validate_json(line)
+            if (
+                record.id in ids
+                or record.game_id in game_ids
+                or record.release.status != ReleaseStatus.RELEASED
+                or record.source.source != "yatta"
+            ):
+                continue
+            first = before.get(record.id, now.isoformat())
+            if now - datetime.fromisoformat(first) > KEEP_RECORDS:
+                continue
+            kept.setdefault(kind, []).append(record)
+            since[record.id] = first
+    return kept, since
+
+
+def keep_planner(planner: dict, previous: Path | None, held: Container[str]) -> None:
+    """Held records keep their published planner entry: Yatta gave no materials for them."""
+    path = previous / "planner.json" if previous else None
+    if not held or path is None or not path.exists():
+        return
+    old = json.loads(path.read_text("utf-8"))
+    for kind, table, keys in (
+        ("characters", "books", lambda e: e["books"]),
+        ("weapons", "weapon_materials", lambda e: [e["material"]]),
+    ):
+        have = {e["id"] for e in planner[kind]}
+        for entry in old.get(kind, []):
+            if entry["id"] not in held or entry["id"] in have:
+                continue
+            for key in keys(entry):
+                planner[table].setdefault(key, old[table][key])
+            planner[kind].append(entry)
+    planner["characters"].sort(key=lambda c: c["name"])
+    planner["weapons"].sort(key=lambda w: (-w["rarity"], w["name"]))
+
+
 def carried_docs(previous: Path | None, sources: tuple[str, ...], live: str | None) -> list[Doc]:
     """Docs of the slow sources this build didn't read, from the last published build."""
     prefixes = tuple(p for s, p in CARRIED.items() if s not in sources)
@@ -510,6 +582,7 @@ def build(
     changelog: Changelog | None = None
     live: str | None = None
     failed: set[str] = set()  # sources that fell back to their last published docs
+    held: dict[str, str] = {}  # published records Yatta left out this time (kept_records)
     cross: list[dict] = []  # Yatta vs HoYoWiki disagreements (cross_check)
 
     if "yatta" in sources:
@@ -529,6 +602,12 @@ def build(
             source_info["yatta"] = {"game_version": version}
         finally:
             client.close()
+        if limit is None:
+            missing, held = kept_records(previous, fetched, now)
+            for kind, records in missing.items():
+                fetched[kind] += records
+            if held:
+                log.warning("Yatta left out %s: keeping the published records", sorted(held))
 
     # Official news first: its wish notices prove who is live for the steps below
     notices: list[Doc] = []
@@ -575,6 +654,8 @@ def build(
         # Story-safe mode: the version each character became public. Announced characters
         # are not out yet, so they are past every story point.
         for c in fetched["characters"]:
+            if c.id in held:
+                continue  # keeps its published version: this changelog may not list it
             c.revealed_in = (
                 live
                 if c.release.status == ReleaseStatus.ANNOUNCED
@@ -589,6 +670,10 @@ def build(
     }
     docs, dropped, unverified, counts = [], [], [], {}
     kept: dict[str, list] = {}
+    published: dict[str, list[Doc]] = {}  # held record -> its pages in the last build
+    if held:
+        for d in previous_docs(previous, lambda d: d.doc_id.split("#")[0] in held, live):
+            published.setdefault(d.doc_id.split("#")[0], []).append(d)
     for kind, records in fetched.items():
         # Only full builds with HoYoWiki may drop undated records it does not list.
         names = official.names.get(kind) if limit is None and official.names else None
@@ -597,7 +682,8 @@ def build(
         kept[kind] = report.kept
         _write_jsonl(out / f"{kind}.jsonl", report.kept)
         for record in report.kept:
-            docs.extend(renderers[kind](record))
+            # A kept record's pages (stories too) stay exactly as published
+            docs.extend(published.get(record.id) or renderers[kind](record))
         dropped += report.dropped
         unverified += report.unverified
         counts[kind] = {"fetched": len(records), "kept": len(report.kept)}
@@ -653,6 +739,7 @@ def build(
             source_info["yatta"]["game_version"],
             now.isoformat(),
         )
+        keep_planner(planner, previous, held)
         (out / "planner.json").write_text(
             json.dumps(planner, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
         )
@@ -668,7 +755,7 @@ def build(
         try:
             lore_docs, lore_dropped, counts["lore"] = fetch_lore(
                 YattaSource(lore_client),
-                kept.get("characters", []),
+                [c for c in kept.get("characters", []) if c.id not in held],
                 changelog,
                 live,
                 now,
@@ -678,7 +765,9 @@ def build(
             )
         except Exception:
             log.exception("lore failed: keeping the last published stories")
-            lore_docs, lore_dropped = fallback_docs(previous, "lore", live), []
+            lore_docs = fallback_docs(previous, "lore", live)
+            lore_docs = [d for d in lore_docs if d.doc_id.split("#")[0] not in held]
+            lore_dropped = []
             counts["lore"] = {"fallback": len(lore_docs)}
             failed.add("lore")
             read.discard("books")  # books come from the same source: carried below
@@ -769,7 +858,7 @@ def build(
     counts["reaction_guides"] = len(guides)
 
     if changelog is not None:
-        stamp_revealed(docs, kept, changelog)
+        stamp_revealed(docs, kept, changelog, held)
     check_unique_ids(docs)
     _write_jsonl(out / "docs.jsonl", docs)
     _write_jsonl(out / "videos.jsonl", official.videos)
@@ -791,6 +880,7 @@ def build(
         "dropped": [{"id": i, "reason": r} for i, r in dropped],
         "unverified": unverified,
         "skipped_beta": official.skipped_beta,
+        "kept_records": held,
         "fallbacks": fallbacks_since(previous, failed, now),
         "cross_check": cross,
     }
