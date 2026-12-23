@@ -11,6 +11,11 @@
 # On top of that, deep runs (irminsul-calendar decides) re-read every quest, book and build
 # guide: weekly, and on the days the game changes. A deep run always publishes.
 # Schedules only run from the default branch.
+#
+# A check that can't finish isn't an emergency: the site keeps its last good data and the next
+# check tries again. So the "update" job may fail without failing the workflow, and "verdict"
+# decides whether anyone needs to know (pipeline/verdict.py): one issue once no check has
+# finished for three days, closed by itself when one does.
 name: Daily corpus check
 
 on:
@@ -49,11 +54,12 @@ env:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
+    continue-on-error: true # the verdict job decides what a failure means
     permissions:
       contents: write # push the corpus/update-* branch for reviews
       pull-requests: write # open the review PR
-      issues: write # the failure issue
+      issues: write # the rollback and unplaced-pages issues
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -64,15 +70,22 @@ jobs:
       - name: Install
         run: uv sync --locked --python 3.12
 
+      # Not reaching Hugging Face stops the check: comparing with anything but the published
+      # build would lose what it carries forward
       - name: Previous manifest
         run: |
           mkdir -p prev
           if [ -n "$HF_TOKEN" ]; then
-            uv run irminsul-publish fetch-manifest --repo "$HF_DATASET" --out prev || true
-          fi
-          if [ ! -f prev/manifest.json ] && [ -f corpus/manifest.json ]; then
+            uv run irminsul-publish fetch-manifest --repo "$HF_DATASET" --out prev
+          elif [ -f corpus/manifest.json ]; then
             cp corpus/manifest.json prev/manifest.json
           fi
+
+      # If the restart after an earlier publish failed, the site still serves the old build
+      - name: Site in step with the published build
+        if: env.HF_TOKEN != ''
+        continue-on-error: true
+        run: uv run irminsul-publish sync-space --space "$HF_SPACE" --site "$SITE" --published prev
 
       # The team's facts and build recommendations are kept out of the public repo: they come
       # from the private dataset. Missing files fail the run instead of publishing without them.
@@ -156,8 +169,9 @@ jobs:
             jq -r '.problems[] | "- " + .' data/build/safety.json >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # Kept when a gate failed too: comparing it with a good build is how the cause is found
       - name: Keep the build as an artifact
-        if: steps.diff.outputs.changed == 'true'
+        if: ${{ !cancelled() && steps.diff.outputs.changed == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: corpus-${{ github.run_number }}
@@ -189,22 +203,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ steps.publish.outputs.before }}
         run: |
-          if uv run irminsul-canary --site "$SITE" --build data/build --out data/build/canary.json; then
-            echo "Live check passed: $(jq -r '"\(.passed)/\(.asked)"' data/build/canary.json) answered as offline." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          title="Published build rolled back"
+          open="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number' || true)"
+          # Two tries: on 10 Dec the Space failed to start once, and a restart was all it needed
+          for try in 1 2; do
+            if uv run irminsul-canary --site "$SITE" --build data/build --out data/build/canary.json; then
+              echo "Live check passed: $(jq -r '"\(.passed)/\(.asked)"' data/build/canary.json) answered as offline." >> "$GITHUB_STEP_SUMMARY"
+              [ -z "$open" ] || gh issue close "$open" --comment "A later build passed its live check."
+              exit 0
+            fi
+            [ "$try" = 2 ] || uv run irminsul-publish restart-space --space "$HF_SPACE"
+          done
           uv run irminsul-publish rollback --repo "$HF_DATASET" --to "$BEFORE"
           uv run irminsul-publish restart-space --space "$HF_SPACE"
           run="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           { echo "The build published by $run failed its live check, so the dataset was rolled back to \`${BEFORE:0:10}\` and the site restarted."; echo;
             echo '```json'; cat data/build/canary.json 2>/dev/null || echo '{}'; echo '```'; } > /tmp/issue.md
           # One open issue, not one a day: the next build retries on its own
-          open="$(gh issue list --state open --search 'Published build rolled back in:title'             --json number --jq '.[0].number')"
-          if [ -n "$open" ]; then
-            gh issue comment "$open" --body-file /tmp/issue.md
-          else
-            gh issue create --title "Published build rolled back ($(date -u +%F))" --body-file /tmp/issue.md
-          fi
+          [ -n "$open" ] || gh issue create --title "$title ($(date -u +%F))" --body-file /tmp/issue.md
           echo "**Live check failed: rolled back to ${BEFORE:0:10}.**" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Gate held it, so open a review PR
@@ -215,6 +231,12 @@ jobs:
           REASON: ${{ inputs.reason || 'scheduled' }}
           BASE: ${{ github.event.repository.default_branch }}
         run: |
+          # One open PR, not one a run: later builds bring the same changes once it's settled
+          open="$(gh pr list --state open --search 'held by the publish gate in:title' --json number --jq '.[0].number')"
+          if [ -n "$open" ]; then
+            echo "Still held: PR $open is open." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # One name per run: a second update on the same day must still change corpus/STAGED,
           # or the publish workflow (which triggers on that file) never runs.
           day="$(date -u +%F)-$GITHUB_RUN_NUMBER"
@@ -260,20 +282,25 @@ jobs:
             gh issue create --title "Search can't place new pages" --body "$body"
           fi
 
-      - name: Open an issue on failure
-        if: failure()
+      # The verdict looks for this step by name: only a check that got to the end reaches it
+      - name: Check finished
+        run: echo "Reached the end."
+
+  verdict:
+    needs: update
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # how this and earlier runs ended
+      issues: write # the "stuck" issue
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Does anyone need to know?
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          run="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          # One open issue, not one a day: the next run retries on its own anyway
-          open="$(gh issue list --state open --search 'Daily corpus check failed in:title' \
-            --json number --jq '.[0].number')"
-          if [ -n "$open" ]; then
-            gh issue comment "$open" --body "Failed again: $run"
-          else
-            gh issue create --title "Daily corpus check failed ($(date -u +%F))" \
-              --body "Run: $run
-          A guard (record drop, unverified records, retrieval quality), a source fetch or the
-          freshness check failed. The site keeps serving the last good data."
-          fi
+        run: python3 src/irminsul/pipeline/verdict.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"
