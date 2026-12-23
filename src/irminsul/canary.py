@@ -26,7 +26,7 @@ from pathlib import Path
 
 import httpx
 
-from irminsul.evals import Category, EvalItem, Expect, load, matches
+from irminsul.evals import Category, EvalItem, Expect, group, load, matches
 from irminsul.livetests import resolve
 
 PROBES = {
@@ -43,15 +43,13 @@ MIN_SHARE = 0.9  # the live site must pass this share of what passes offline
 
 def _offline(build: Path) -> list[tuple[EvalItem, str]]:
     """(item, route) for items this build answers correctly with no model and no index."""
-    from irminsul.engine.engine import Engine
-    from irminsul.engine.entities import EntityStore
-    from irminsul.engine.evaluate import REFUSE_ROUTES
+    from irminsul.engine.evaluate import REFUSE_ROUTES, engine_for
     from irminsul.engine.guards import GuardConfig, version_from_manifest
 
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
     live = version_from_manifest(manifest.get("sources", {}).get("yatta", {}).get("game_version"))
     cfg = GuardConfig(live, (live[0], live[1] + 1)) if live else GuardConfig()
-    engine = Engine(EntityStore.load(build), None, None, cfg)
+    engine = engine_for(build, cfg=cfg)
     items, _ = resolve(load(), build)
     picked, exact = [], 0
     for item in sorted(items, key=lambda i: i.id):
@@ -171,12 +169,21 @@ def full_check(site: str, build: Path, pause_s: float = 3.0, wait_s: float = 61.
     scored = [r for r in rows if r["status"] in ("pass", "fail")]
     passed = sum(r["status"] == "pass" for r in scored)
     rate = passed / len(scored) if scored else 0.0
+    kind = {i.id: group(i) for i in items}
+    groups = {
+        name: {
+            "passed": sum(kind[r["id"]] == name and r["status"] == "pass" for r in scored),
+            "scored": sum(kind[r["id"]] == name for r in scored),
+        }
+        for name in sorted({kind[r["id"]] for r in scored})
+    }
     report = {
         "site": site,
         "asked": len(rows),
         "scored": len(scored),
         "passed": passed,
         "pass_rate": round(rate, 3),
+        "groups": groups,
         "not_scored": sum(r["status"] == "not_scored" for r in rows),
         "errors": sum(r["status"] == "error" for r in rows),
         "failures": [r for r in rows if r["status"] in ("fail", "error")],

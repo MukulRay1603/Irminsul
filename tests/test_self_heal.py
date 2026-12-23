@@ -346,6 +346,8 @@ def test_curated_guides_finds_what_to_watch():
     text = (
         "## Furina\n- A | https://keqingmains.com/q/furina-quickguide/ | 2026-11-05 | 7.2\n"
         "## Cyno\n- B | https://www.prydwen.gg/cyno | 2026-11-05 | 7.2\n"
+        # a teammate's guide, cited for one team, is not this character's build
+        "## Vesna\n- C | https://keqingmains.com/q/vodyanitsa-quickguide/ | 2026-11-05 | 7.2\n"
     )
     assert curated_guides(text) == {
         "Furina": ("https://keqingmains.com/q/furina-quickguide/", "2026-11-05")
@@ -441,3 +443,17 @@ def test_playable_says_the_version_not_a_mirrors_date():
     )
     answer = character_answer(SimpleNamespace(entity=c), "Is Mitya playable yet?")
     assert "since Version 7.2" in answer.text and "November" not in answer.text
+
+
+def test_a_page_read_from_a_teammates_guide_is_not_carried_over(tmp_path):
+    from irminsul.pipeline.build import carried_docs
+
+    line = "- A pick | https://keqingmains.com/q/{}-quickguide/ | 2026-11-20 | 7.2"
+    text = "\n".join(
+        ["## Vesna", line.format("vodyanitsa"), "## Kaedehara Kazuha", line.format("kazuha")]
+    )
+    docs = parse_facts(text, NOW, (7, 2), prefix="auto-builds", what="builds").docs
+    assert len(docs) == 2
+    (tmp_path / "docs.jsonl").write_text("".join(d.model_dump_json() + "\n" for d in docs))
+    kept = carried_docs(tmp_path, ("books", "quests"), "7.2")
+    assert [d.doc_id for d in kept] == ["auto-builds/kaedehara-kazuha#1"]

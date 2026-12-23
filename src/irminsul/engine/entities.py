@@ -28,6 +28,7 @@ ALIASES = {
     "shinobu": "character/kuki-shinobu",
     "yae": "character/yae-miko",
     "childe": "character/tartaglia",
+    "tsaritsa": "character/anastasya",
     "scaramouche": "character/wanderer",
     "mizuki": "character/yumemizuki-mizuki",
     "sac sword": "weapon/sacrificial-sword",

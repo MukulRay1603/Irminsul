@@ -58,15 +58,21 @@ class PoliteClient:
             except httpx.TransportError as e:
                 err: str = f"transport error: {e}"
             else:
-                if resp.status_code == 200:
-                    data = resp.json()
+                try:
+                    data = resp.json() if resp.status_code == 200 else None
+                except ValueError:  # an error page served as "200 OK"
+                    data = None
+                if data is not None:
                     if cached:
                         cached.parent.mkdir(parents=True, exist_ok=True)
                         cached.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
                     return data
-                if resp.status_code not in RETRY_STATUS:
+                if resp.status_code == 200:
+                    err = "not JSON"
+                elif resp.status_code in RETRY_STATUS:
+                    err = f"HTTP {resp.status_code}"
+                else:
                     raise FetchError(f"HTTP {resp.status_code} for {url}")
-                err = f"HTTP {resp.status_code}"
             backoff = min(60.0, 2.0 ** (attempt + 1))
             log.warning(
                 "%s for %s, retry %d/%d in %.0fs", err, url, attempt + 1, self.retries, backoff

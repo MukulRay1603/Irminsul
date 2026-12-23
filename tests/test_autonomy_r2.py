@@ -9,7 +9,7 @@ import pytest
 
 from irminsul.engine import pulls
 from irminsul.engine.entities import EntityStore
-from irminsul.engine.guards import on_topic
+from irminsul.engine.guards import names_the_game, on_topic
 from irminsul.pipeline import freshness
 from irminsul.pipeline.recheck import (
     CHANGED,
@@ -85,7 +85,7 @@ def test_only_lines_behind_the_live_version_are_fetched_and_each_page_once():
     client = FakeClient({URL: PAGE})
     checks = recheck(lines(), {}, (7, 2), NOW, client)
     assert client.calls == 1 and checks["live"] == "7.2"
-    assert [f["status"] for f in checks["facts"].values()] == [OK, OK, CHANGED]
+    assert [f["status"] for f in checks["facts"].values()] == [OK, OK, UNSURE]  # never seen
     again = recheck(lines(), checks, (7, 2), NOW, FakeClient({}))
     assert again["facts"] == checks["facts"]  # a verdict for this version is not re-fetched
     assert recheck(lines(), {}, (7, 1), NOW, client)["facts"] == {}  # nothing is behind
@@ -108,33 +108,65 @@ def test_an_app_shell_page_is_uncheckable_not_a_broken_reader():
     assert client.calls == 0  # kept for this version, not re-fetched every run
 
 
-def test_confirmed_lines_are_restamped_and_changed_ones_hidden():
+def confirmed_then_gone(now=NOW):
+    """Every line was on the page at 7.2; at 7.3 the page no longer gives the pity number."""
+    before = recheck(lines(), {}, (7, 2), now, FakeClient({URL: PAGE + " Pity is 90 wishes."}))
+    return recheck(lines(), before, (7, 3), now, FakeClient({URL: PAGE}))
+
+
+def test_a_number_the_page_never_showed_stays_with_its_own_date():
+    """The 50/50 rule was hidden for a month because the page gives 2 x 90, not 180."""
     checks = recheck(lines(), {}, (7, 2), NOW, FakeClient({URL: PAGE}))
     result = parse_facts(FILE, NOW, (7, 2), checks=checks)
+    assert "Pity is 90 wishes. (checked 2026-10-26" in result.docs[0].text
+    assert not result.dropped
+
+
+def test_doubts_from_older_rules_are_read_again():
+    checks = recheck(lines(), {}, (7, 2), NOW, FakeClient({URL: PAGE}))
+    for f in checks["facts"].values():
+        if f["status"] == UNSURE:
+            f.update(status=CHANGED)
+            del f["rules"]
+    client = FakeClient({URL: PAGE})
+    assert recheck(lines(), checks, (7, 2), NOW, client)["counts"] == {OK: 2, UNSURE: 1}
+    assert client.calls == 1
+
+
+def test_a_more_exact_number_on_the_page_confirms_a_rounded_one():
+    page = "The consolidated rate is 1.60521%, and combinations reach 89.68% to 92.90%. " * 10
+    assert verdict("The consolidated rate is 1.605%.", page, URL)[0] == OK
+    assert verdict("Combinations reach 89-92%.", page, URL)[0] == OK
+    assert verdict("The consolidated rate is 1.7%.", page, URL)[0] == CHANGED
+
+
+def test_confirmed_lines_are_restamped_and_changed_ones_hidden():
+    checks = confirmed_then_gone()
+    result = parse_facts(FILE, NOW, (7, 3), checks=checks)
     text = result.docs[0].text
-    assert "(checked 2026-11-22 by machine; applies to 7.2" in text
+    assert "(checked 2026-11-22 by machine; applies to 7.3" in text
     assert "Pity is 90" not in text and result.dropped[0][1].startswith("its source")
-    assert result.docs[0].source.game_version == "7.2"
+    assert result.docs[0].source.game_version == "7.3"
 
 
 def test_a_newer_hand_check_wins_over_the_machine():
-    checks = recheck(lines(), {}, (7, 2), NOW, FakeClient({URL: PAGE}))
+    checks = confirmed_then_gone()
     rechecked = FILE.replace(
         "Pity is 90 wishes. | " + URL + " | 2026-10-26",
         "Pity is 90 wishes. | " + URL + " | 2026-11-23",
     )
-    assert "Pity is 90" in parse_facts(rechecked, NOW, (7, 2), checks=checks).docs[0].text
+    assert "Pity is 90" in parse_facts(rechecked, NOW, (7, 3), checks=checks).docs[0].text
 
 
 def test_hidden_facts_ask_nobody_and_come_back_by_themselves(tmp_path):
-    checks = recheck(lines(), {}, (7, 2), NOW, FakeClient({URL: PAGE}))
+    checks = confirmed_then_gone()
     (tmp_path / "fact_checks.json").write_text(json.dumps(checks))
     assert freshness.fact_problems(tmp_path, NOW) == []  # hidden is not a job for a person
     week_later = NOW.replace(day=29)
     fixed = PAGE + " Pity is 90 wishes. " * 5
-    again = recheck(lines(), checks, (7, 2), week_later, FakeClient({URL: fixed}))
+    again = recheck(lines(), checks, (7, 3), week_later, FakeClient({URL: fixed}))
     assert again["counts"] == {OK: 3}  # the page says it again: the line is back
-    assert recheck(lines(), checks, (7, 2), NOW, FakeClient({}))["counts"][CHANGED] == 1
+    assert recheck(lines(), checks, (7, 3), NOW, FakeClient({}))["counts"][CHANGED] == 1
 
 
 def test_a_page_unreadable_for_a_week_is_a_reader_problem(tmp_path):
@@ -173,6 +205,7 @@ def test_a_tagged_line_feeds_the_fates_answer_wherever_it_sits():
                 source_url=d.source.url,
                 tier="community",
                 text=d.text,
+                passage=None,
             )
             for d in docs
         ]
@@ -256,11 +289,13 @@ def test_proper_nouns_come_from_the_corpus():
     assert "hexenzirkel" in words and "water" not in words and "sonata" not in words
 
 
-def test_a_corpus_word_counts_as_on_topic_but_never_beats_an_offtopic_sign():
+def test_a_corpus_word_names_the_game_but_never_beats_an_offtopic_sign():
     vocab = frozenset({"pohjola"})
-    assert on_topic("Tell me about Pohjola", False, vocab)
-    assert not on_topic("Tell me about Pohjola", False)
-    assert not on_topic("Write python code for Pohjola", False, vocab)
+    assert names_the_game("Tell me about Pohjola", False, vocab)
+    # An unknown word is searched too; it just needs a related passage to reach the model
+    assert not names_the_game("Tell me about Pohjola", False)
+    assert on_topic("Tell me about Pohjola", False)
+    assert not on_topic("Write python code for Pohjola", False)
 
 
 def store(tmp_path, vocabulary=None):

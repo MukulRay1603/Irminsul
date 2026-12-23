@@ -6,7 +6,8 @@ Usage (the daily corpus check, after the index is built):
 
 The test questions follow the data, so a patch adds questions about its own new pages. One
 bar over all of them held whole builds in December 2026 because of questions nobody had asked
-before. So the gate judges the questions search has already answered:
+before. So the gate judges the questions search has already answered, and only those the site
+would ask search: exact lookups never reach it.
 
 1. Score search. The manifest remembers every question ever answered (`search_answered`).
 2. A remembered question that misses is a regression. Its culprits: pages new or changed
@@ -14,7 +15,8 @@ before. So the gate judges the questions search has already answered:
 3. Try the build without the culprits: a new page is held back, a changed page keeps its
    published version. Only pages that bring a question back stay aside, the rest go out.
 4. Fail if fewer than --min-hit of the remembered questions are still answered. They are never
-   forgotten, so slow losses add up and can't slip under the bar a little each day.
+   forgotten, so slow losses add up and can't slip under the bar a little each day. One or two
+   lost (FEW_LOST) are reported but don't fail a build: a small set would turn on a single miss.
 5. Misses on questions never answered before are logged and don't block.
 
 With nothing remembered yet (the first run), the bar applies to every question.
@@ -34,7 +36,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from irminsul.retrieval.chunking import chunk_docs
-from irminsul.retrieval.evaluate import CONFIGS, load_docs, score
+from irminsul.retrieval.evaluate import CONFIGS, load_docs, needs_search, score
 from irminsul.retrieval.index import HybridIndex
 from irminsul.schema import Doc
 
@@ -42,6 +44,7 @@ GATE_CONFIG = "hybrid+rerank"
 MAX_SET_ASIDE = 25  # more than this is not a few bad pages: search itself needs a look
 MAX_ROUNDS = 2  # the next new page may take the place of one set aside
 STALE_DAYS = 7
+FEW_LOST = 2  # losing this many never fails a build: with ten questions, one miss is 10%
 
 
 def changed_pages(old: dict, new: dict) -> set[str]:
@@ -69,6 +72,7 @@ def gate(
     configs: dict | None = None,
     today: date | None = None,
     embedder=None,
+    only: dict[str, str] | None = None,
 ) -> tuple[dict, HybridIndex]:
     """(retrieval report, final index); writes the build's docs and manifest."""
     today = today or datetime.now(UTC).date()
@@ -83,12 +87,12 @@ def gate(
 
     def attempt(ids: set[str]) -> tuple[dict, HybridIndex]:
         trial = HybridIndex.rebuild(index, chunk_docs(without(docs, published, ids)), embedder)
-        return score(trial, k, configs), trial
+        return score(trial, k, configs, only), trial
 
     def misses(report: dict) -> list[dict]:
         return report["configs"].get(name, {}).get("misses", [])
 
-    report, final = score(index, k, configs), index
+    report, final = score(index, k, configs, only), index
     blame: dict[str, set[str]] = {}  # question -> pages set aside for it
     trial = report
     for _ in range(MAX_ROUNDS):
@@ -140,6 +144,12 @@ def gate(
     return report, final
 
 
+def too_many_lost(report: dict, min_hit: float) -> bool:
+    """Fewer than `min_hit` of the judged questions still answered, and more than a few lost."""
+    lost = round(report["judged"] * (1 - report["still_answered"]))
+    return report["still_answered"] < min_hit and lost > FEW_LOST
+
+
 def changelog_lines(report: dict) -> list[str]:
     lines = []
     if aside := report["set_aside"]:
@@ -165,7 +175,8 @@ def main() -> None:
     parser.add_argument("--k", type=int, default=8)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    report, index = gate(args.build, args.previous, HybridIndex.load(args.index), args.k)
+    index = HybridIndex.load(args.index)
+    report, index = gate(args.build, args.previous, index, args.k, only=needs_search(args.build))
     if report["set_aside"]:
         index.save(args.index)
     if lines := changelog_lines(report):
@@ -177,7 +188,7 @@ def main() -> None:
     print(text)
     if report.get("spoiler_leaks"):
         sys.exit(f"story-safe mode leaked past the story point: {report['spoiler_leaks']}")
-    if report["still_answered"] < args.min_hit:
+    if too_many_lost(report, args.min_hit):
         for m in report["configs"][GATE_CONFIG]["misses"]:
             print(f"miss {m['id']}: wanted {m['gold']}, got {m['top'][:3]}")
         sys.exit(

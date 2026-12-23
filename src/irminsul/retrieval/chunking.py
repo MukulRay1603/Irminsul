@@ -3,8 +3,13 @@
 Most docs are already section-sized. Longer ones are split on paragraph boundaries into
 windows of about `max_words`, and every chunk repeats the doc title so it stays
 self-explanatory when retrieved on its own.
+
+Pages of checked facts and builds are lists of separate statements. Those are searched one
+line at a time and read whole: ten facts in one passage blur into a passage about nothing,
+so "I lost the 50/50" found a character's 50% chance instead of the wish rules.
 """
 
+import re
 from collections.abc import Iterable
 
 from pydantic import BaseModel
@@ -23,6 +28,11 @@ class Chunk(BaseModel):
     source_url: str
     game_version: str | None = None
     revealed_in: str | None = None  # story-safe mode, see irminsul.story
+    passage: str | None = None  # the passage this line is from: what a search returns
+
+
+LISTS = {"team_facts", "team_builds"}  # doc kinds whose lines each stand alone
+_NOTE = re.compile(r"\s*\((?:checked|read from)\b[^)]*\)\s*$")  # "(checked ...; applies to ...)"
 
 
 def _windows(paragraphs: list[str], max_words: int, overlap: int) -> list[str]:
@@ -56,7 +66,7 @@ def chunk_doc(doc: Doc, max_words: int = 300, overlap: int = 40) -> list[Chunk]:
         else:
             pieces += [line for line in para.splitlines() if line.strip()]
     texts = _windows(pieces, max_words, overlap) or [""]
-    return [
+    chunks = [
         Chunk(
             chunk_id=f"{doc.doc_id}::{n}",
             doc_id=doc.doc_id,
@@ -70,6 +80,26 @@ def chunk_doc(doc: Doc, max_words: int = 300, overlap: int = 40) -> list[Chunk]:
             revealed_in=doc.revealed_in,
         )
         for n, text in enumerate(texts)
+    ]
+    return [line for c in chunks for line in _lines(c)] if doc.kind in LISTS else chunks
+
+
+def _lines(chunk: Chunk) -> list[Chunk]:
+    """One chunk per "- ..." line, titled with the topic alone, each knowing its passage."""
+    header, _, body = chunk.text.partition("\n")
+    topic = header.partition(":")[0]
+    facts = [f.strip() for f in re.split(r"(?:^|\s)- (?=[A-Z0-9\"“'(])", body)[1:]]
+    if len(facts) < 2:
+        return [chunk]
+    return [
+        chunk.model_copy(
+            update={
+                "chunk_id": f"{chunk.chunk_id}.{n}",
+                "text": f"{topic}\n{_NOTE.sub('', fact)}",
+                "passage": chunk.text,
+            }
+        )
+        for n, fact in enumerate(facts)
     ]
 
 

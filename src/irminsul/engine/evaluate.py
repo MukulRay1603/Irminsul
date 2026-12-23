@@ -37,6 +37,23 @@ REFUSE_ROUTES = {
 NOT_SCORED = ("no_llm", "no_index", "no_allowance", "busy")
 
 
+def engine_for(build: Path, index=None, llm=None, cfg: GuardConfig | None = None) -> Engine:
+    """The engine as the app runs it on this build, wish banners and farming data included.
+    Without them the tests can't see the answers that come straight from that data."""
+
+    def read(name: str) -> dict | None:
+        path = build / name
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    if cfg is None:  # what counts as released depends on the live version
+        game = (read("manifest.json") or {}).get("sources", {}).get("yatta", {})
+        live = version_from_manifest(game.get("game_version"))
+        cfg = GuardConfig(live, (live[0], live[1] + 1)) if live else GuardConfig()
+    store = EntityStore.load(build)
+    data = {"banners": read("banners.json"), "planner": read("planner.json")}
+    return Engine(store, index, llm, cfg, **data)
+
+
 def score(item, text: str, route: str, cited: set[str]) -> tuple[bool, list[str]]:
     """Does one answer meet its item? Shared by the offline eval and the live run (canary)."""
     ok, problems = matches(text, item)
@@ -107,7 +124,6 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
 
-    store = EntityStore.load(args.build)
     manifest = json.loads((args.build / "manifest.json").read_text(encoding="utf-8"))
     live = version_from_manifest(manifest.get("sources", {}).get("yatta", {}).get("game_version"))
     cfg = (
@@ -125,7 +141,7 @@ def main() -> None:
         from irminsul.engine.llm import Router
 
         llm = Router.from_config()
-    report = evaluate(Engine(store, index, llm, cfg), args.build)
+    report = evaluate(engine_for(args.build, index, llm, cfg), args.build)
     text = json.dumps(report, indent=2)
     if args.out:
         args.out.write_text(text, encoding="utf-8")

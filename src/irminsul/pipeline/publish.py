@@ -20,12 +20,18 @@ Usage:
 """
 
 import argparse
-import contextlib
+import json
 import os
 import shutil
 import sys
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
+
+import httpx
+
+RETRY_WAITS = (15, 60, 180)  # seconds between tries when Hugging Face has a hiccup
 
 PUBLISH_FILES = (
     "manifest.json",
@@ -85,20 +91,54 @@ def _api():
     return HfApi(token=token)
 
 
+def _passing(exc: Exception) -> bool:
+    """Is this a hiccup worth another try? No connection, too many requests, a server error."""
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    if isinstance(exc, LocalEntryNotFoundError | httpx.TransportError):
+        return True  # LocalEntryNotFoundError: the Hub couldn't be reached
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return isinstance(exc, httpx.HTTPError) and (status == 429 or (status or 0) >= 500)
+
+
+def with_retries[T](call: Callable[[], T], waits: tuple[int, ...] = RETRY_WAITS) -> T:
+    """Run a Hub command, trying again after a hiccup. Every command is safe to repeat."""
+    for wait in waits:
+        try:
+            return call()
+        except Exception as exc:
+            if not _passing(exc):
+                raise
+            print(f"Hugging Face: {type(exc).__name__}, next try in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+    return call()
+
+
 def fetch_manifest(repo: str, out: Path) -> bool:
-    """Download the live manifest; False if the dataset has none yet."""
-    from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+    """Download the live manifest; False if the dataset has none yet. An unreachable Hub is an
+    error, never "none yet": the build would lose everything it carries forward."""
+    from huggingface_hub.errors import (
+        EntryNotFoundError,
+        LocalEntryNotFoundError,
+        RepositoryNotFoundError,
+    )
 
     api = _api()
     out.mkdir(parents=True, exist_ok=True)
     try:
         api.hf_hub_download(repo, "manifest.json", repo_type="dataset", local_dir=out)
+    except LocalEntryNotFoundError:
+        raise
     except (EntryNotFoundError, RepositoryNotFoundError):
         return False
     for name in PREVIOUS_FILES:
         # Missing is fine, e.g. no history.json before the first build that writes one
-        with contextlib.suppress(EntryNotFoundError):
+        try:
             api.hf_hub_download(repo, name, repo_type="dataset", local_dir=out)
+        except LocalEntryNotFoundError:
+            raise
+        except EntryNotFoundError:
+            continue
     return True
 
 
@@ -203,6 +243,23 @@ def restart_space(space: str) -> None:
     _api().restart_space(space)
 
 
+def sync_space(space: str, site: str, published: Path) -> bool:
+    """Restart the Space if it's up but serving another build than the published one, e.g.
+    because the restart after a publish failed. True if it was restarted."""
+    manifest = published / "manifest.json"
+    if not manifest.exists():
+        return False
+    want = json.loads(manifest.read_text(encoding="utf-8"))["built_at"]
+    try:
+        have = httpx.get(f"{site}/health", timeout=60).json().get("corpus", {}).get("built_at")
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False  # down or waking up: the uptime check's job
+    if not have or have == want:
+        return False
+    restart_space(space)
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -224,6 +281,10 @@ def main() -> None:
     b.add_argument("--to", required=True, help="a commit sha printed by `head`")
     r = sub.add_parser("restart-space")
     r.add_argument("--space", required=True)
+    y = sub.add_parser("sync-space")
+    y.add_argument("--space", required=True)
+    y.add_argument("--site", required=True)
+    y.add_argument("--published", type=Path, required=True, help="folder of fetch-manifest")
     u = sub.add_parser("upload-curated")
     u.add_argument("--repo", required=True)
     u.add_argument("--dir", type=Path, required=True)
@@ -231,6 +292,10 @@ def main() -> None:
     c.add_argument("--repo", required=True)
     c.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    with_retries(lambda: run(args))
+
+
+def run(args: argparse.Namespace) -> None:
     if args.cmd == "fetch-manifest":
         print("found" if fetch_manifest(args.repo, args.out) else "no previous manifest")
     elif args.cmd == "upload-curated":
@@ -245,6 +310,9 @@ def main() -> None:
         rollback(args.repo, args.to)
     elif args.cmd == "restart-space":
         restart_space(args.space)
+    elif args.cmd == "sync-space":
+        restarted = sync_space(args.space, args.site.rstrip("/"), args.published)
+        print("restarted: the site was serving another build" if restarted else "in step")
     else:
         promote(args.repo, args.branch)
 

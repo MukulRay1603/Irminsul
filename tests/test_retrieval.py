@@ -112,3 +112,22 @@ def test_excluded_tiers_never_come_back():
     hits = index.search("pity banner", k=5, mode="hybrid", exclude_tiers=frozenset({"kqm"}))
     assert hits and all(h.chunk.tier != "kqm" for h in hits)
     assert hits[0].chunk.doc_id == "pity"
+
+
+def test_fact_lines_are_found_alone_and_read_whole():
+    facts = [
+        "- Lose the 50/50 and the next 5-star is guaranteed. (checked 2026-10-26; applies to 7.1)",
+        "- One wish costs 160 Primogems. (checked 2026-10-26; applies to 7.1; topics: fates)",
+    ]
+    text = "# Wishes: team-checked facts\nSource: https://x/wish\n" + "\n".join(facts)
+    base = doc("team/wishes#1", text)
+    chunks = chunk_doc(base.model_copy(update={"kind": "team_facts"}))
+    assert [c.text for c in chunks] == [
+        "# Wishes\nLose the 50/50 and the next 5-star is guaranteed.",
+        "# Wishes\nOne wish costs 160 Primogems.",
+    ]
+    assert len({c.chunk_id for c in chunks}) == 2
+    index = HybridIndex.build(chunks, embedder=FakeEmbedder())
+    (hit,) = index.search("wish 50/50 Primogems", k=8, mode="bm25")  # both lines, one passage
+    assert "guaranteed" in hit.chunk.text and "160 Primogems" in hit.chunk.text
+    assert "checked 2026-10-26" in hit.chunk.text and hit.chunk.chunk_id == "team/wishes#1::0"

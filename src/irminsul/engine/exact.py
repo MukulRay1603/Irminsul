@@ -6,6 +6,8 @@ comparison of 2-3 released entities of one kind, are answered here; anything els
 """
 
 import re
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 from irminsul.engine import cards, pulls
@@ -15,11 +17,12 @@ from irminsul.schema import ReleaseStatus, Tier, slugify
 from irminsul.sources import banners
 
 _STATS = re.compile(
-    r"\bbase (atk|attack|hp|def|defen[cs]e|stats?)\b|\blevel 90\b|\blv\.? ?90\b|\bascension\b"
+    r"\bbase (atk|attack|hp|def|defen[cs]e|stats?)\b|\blevel 90\b|\blv\.? ?90\b"
+    r"|\bascension\b(?! (?:mat|item|cost))"
     r"|\bstats?\b|\bhow much (hp|atk|def)\b",
     re.I,
 )
-_KIND = re.compile(r"\belement\b|\bvision\b|\bweapon type\b|\bwhat weapon\b", re.I)
+_KIND = re.compile(r"\belement\b|\bvision\b|\bweapon type\b|\bwhat weapon\b(?! (?:for|to)\b)", re.I)
 _CONST = re.compile(r"\bc([1-6])\b|\bconstellation ([1-6])\b", re.I)
 _PASSIVE = re.compile(
     r"\bpassive\b|\brefinement\b|\br[1-5]\b|\bwhat does\b|\beffect\b|\bwho gets\b", re.I
@@ -53,6 +56,23 @@ _OPINION = re.compile(
     re.I,
 )
 _COMPARE_MAX = 3
+# Weighing something up ("C6 or C0?", "to replace", "the same at C6?", "which one?") wants a
+# judgement, so a description of one side of it is not an answer: it goes to retrieval.
+_WEIGHS = re.compile(
+    r"\bvs\b|\bversus\b|\bcompar\w+|\b(?:better|worse|best|stronger|weaker|same)\b|\bor\b"
+    r"|\breplac\w+|\binstead\b|\bworth\b|\bwhich (?:one|is|should|would)\b|\bshould\b"
+    r"|\bgood\b|\bviable\b|\brecommend\w*|\bwhat if\b|\bfor nothing\b|\benough\b|\bstill\b"
+    r"|\bneed(?:s|ed)?\b",
+    re.I,
+)
+# "What does her C6 do?", "How about C6?", "Does C6 heal?": the text of it is the answer
+_LOOKUP = re.compile(
+    _DESCRIBE.pattern
+    + r"|\b(?:what|how) about\b|(?:^|\bhow )does\b|\beffects?\b|\btell me\b|\bshow\b",
+    re.I,
+)
+_LEVEL = r"\b(?:c[0-6]|r[1-5]|constellation [1-6]|refinement [1-5]|c[0-6]r[1-5])\b"
+_LABEL_WORDS = {"s", "the", "of", "at", "a", "constellation", "refinement"}
 _PLAYABLE = re.compile(r"\bplayable\b|\b(?:is|are) .*\b(?:released|out)\b|\bout yet\b", re.I)
 _BANNER_ASK = re.compile(
     r"\b(?:current|now|today|active|running|live|this phase|right now)\b.*"
@@ -126,6 +146,18 @@ _TALENT_LABEL = {
 }
 
 
+def _is_lookup(m: Match, q: str) -> bool:
+    """Does it ask what a constellation or refinement does, or just name it ("Diona C6")? A
+    level mentioned in passing ("Am I building my C6 Gorou...") is not a question about it."""
+    if _LOOKUP.search(q):
+        return True
+    rest = re.sub(_LEVEL, " ", re.sub(r"[^\w\s]", " ", q.casefold()))
+    name = re.sub(r"[^\w\s]", " ", m.entity.name.casefold())
+    left = set(rest.split()) - set(name.split()) - _LABEL_WORDS
+    named_in_full = set(name.split()) & set(rest.split())
+    return len(left) <= (0 if named_in_full else 1)  # one word left over can be a nickname
+
+
 def character_answer(m: Match, q: str) -> Answer | None:
     c = m.entity
     # A fact from the release record: left to a model, "no source says so" became "no"
@@ -140,8 +172,11 @@ def character_answer(m: Match, q: str) -> Answer | None:
             [_cite(m, "overview")],
             {"entity": c.id, "intent": "released"},
         )
+    if _WEIGHS.search(q):
+        return None
     # "What does Mizuki C2 do?" is a lookup; "How do I clear Floor 12 with Mizuki C2?" is not
-    if (con := _CONST.search(q)) and c.constellations and not _ADVICE.search(q):
+    con = _CONST.search(q)
+    if con and c.constellations and _is_lookup(m, q) and not _ADVICE.search(q):
         level = int(con.group(1) or con.group(2))
         cons = next((x for x in c.constellations if x.level == level), None)
         if cons:
@@ -201,7 +236,11 @@ def character_answer(m: Match, q: str) -> Answer | None:
 
 def weapon_answer(m: Match, q: str) -> Answer | None:
     w = m.entity
-    wants_passive = bool(_PASSIVE.search(q))
+    if _WEIGHS.search(q):
+        return None
+    wants_passive = bool(_PASSIVE.search(q)) and (
+        _is_lookup(m, q) or bool(_PASSIVE.search(re.sub(_LEVEL, " ", q, flags=re.I)))
+    )
     if not (wants_passive or _STATS.search(q) or re.search(r"\bsecondary|sub ?stat", q, re.I)):
         return None
     if w.base_atk is None:  # new, from its official page: stats follow with the game data
@@ -219,6 +258,8 @@ def weapon_answer(m: Match, q: str) -> Answer | None:
         ]
     r = re.search(r"\br([1-5])\b", q, re.I)
     level = int(r.group(1)) if r else 1
+    # Some records hold fewer than five refinements: show the highest there is, labelled as such
+    level = min(level, max(1, len(w.passive_by_refinement or [])))
     if w.passive_name and w.passive_by_refinement:
         lines.append(f"\n**{w.passive_name} (R{level}):** {w.passive_by_refinement[level - 1]} [1]")
     return Answer(
@@ -232,7 +273,7 @@ def weapon_answer(m: Match, q: str) -> Answer | None:
 
 def artifact_answer(m: Match, q: str) -> Answer | None:
     a = m.entity
-    if not _SET.search(q):
+    if not _SET.search(q) or _WEIGHS.search(q):
         return None
     lines = [f"**{a.name}**"] + [f"- **{n}-Piece:** {t}" for n, t in sorted(a.bonuses.items())]
     return Answer(
@@ -274,6 +315,8 @@ def compare_answer(matches: list[Match], q: str) -> Answer | None:
     if not all(released(m) for m in matches):
         return None  # the leak gate's release status decides; announced entities never compete
     kind = kinds.pop()
+    if kind == "character" and re.search(_LEVEL, q, re.I):
+        return None  # "C6 X vs C0 Y": base stats say nothing about constellations
     data = _COMPARE_DATA[kind].search(q)
     if _OPINION.search(q) or (re.search(r"\bbetter\b", q, re.I) and not data):
         return None
@@ -444,12 +487,9 @@ def pull_answer(question: str) -> Answer | None:
         return Answer(text, "exact", [], {"intent": "wish_result", "stash": result})
     if pulls.is_odds_question(question):
         stash = pulls.read_stash(question)
-        cite = Citation(
-            1, "Wish rates and pity", "https://www.hoyolab.com/article/497840", Tier.COMMUNITY
-        )
         text = pulls.odds_text(stash) + " [1]"
         trace = {"intent": "pull_odds", "wishes": stash.wishes, "stash": pulls.stash_memory(stash)}
-        return Answer(text, "exact", [cite], trace)
+        return Answer(text, "exact", [_RATES_CITE], trace)
     if pulls.is_savings_question(question):
         version, phase = pulls.target_version(question)
         text = pulls.income_text(datetime.now(UTC).date(), version, phase)
@@ -462,6 +502,79 @@ def pull_answer(question: str) -> Answer | None:
             )
             return Answer(text + " [1]", "exact", [cite], {"intent": "savings"})
     return None
+
+
+_GUARANTEE_ASK = re.compile(
+    r"\bhow (?:many|much)\b.*\b(?:wish(?:es)?|pulls?|rolls?|primo\w*)\b.*\bguarant\w+"
+    r"|\bguarant\w+.*\bhow (?:many|much)\b.*\b(?:wish(?:es)?|pulls?|rolls?|primo\w*)\b",
+    re.I,
+)
+_LOSE_ASK = re.compile(
+    r"\b(?:if|when)\b[^.?!]*\b(?:lose|lost|losing)\b[^.?!]*\b(?:50\s*/?\s*50|fifty[- ]fifty)\b"
+    r"|\bwhat happens\b[^.?!]*\b(?:lose|losing)\b[^.?!]*\b(?:50\s*/?\s*50|fifty[- ]fifty)\b",
+    re.I,
+)
+# Other wishes and other questions, whose rules pulls.py doesn't hold
+_OTHER_GUARANTEE = re.compile(
+    r"\b(?:4|four)[- ]?stars?\b|\bchronicled\b|\bstandard\b|\bpermanent\b|\bbeginners?'? wish"
+    r"|\blightrace\b|\bcarr(?:y|ies)\b|\bnext banner\b|\bradiance\b|\bshould\b|\bworth\b|\bodds\b"
+    r"|\bchances?\b",
+    re.I,
+)
+_RATES_CITE = Citation(
+    1, "Wish rates and pity", "https://www.hoyolab.com/article/497840", Tier.COMMUNITY
+)
+
+
+def guarantee_answer(question: str, matches: list[Match]) -> Answer | None:
+    """'How many wishes to guarantee a limited 5-star?' and 'What if I lose the 50/50?': the
+    worst cases of the same odds model the wish planner uses (engine/pulls.py)."""
+    losing = _LOSE_ASK.search(question)
+    if not (losing or _GUARANTEE_ASK.search(question)) or _OTHER_GUARANTEE.search(question):
+        return None
+    if any(not released(m) or m.kind == "artifact" or m.entity.rarity != 5 for m in matches):
+        return None
+    if len({m.kind for m in matches}) > 1:
+        return None
+    s = pulls.read_guarantee(question, weapon=any(m.kind == "weapon" for m in matches))
+    weapon = s.banner == "weapon"
+    item, any_item = (
+        ("the 5-star weapon you chose", "5-star weapon")
+        if weapon
+        else ("the featured 5-star character", "5-star")
+    )
+    fresh = pulls.odds(0, s.banner, 0, True).worst  # most wishes to any 5-star, from pity 0
+    trace = {"intent": "guarantee", "banner": s.banner}
+    if losing:
+        text = (
+            f"**Your next 5-star is guaranteed to be {item}, within {fresh} wishes.** [1]\n\n"
+            "- The 5-star that lost it still sets your pity back to 0. [1]\n"
+            f"- {fresh} wishes is the most it can take, which is "
+            f"{fresh * WISH_PRICE:,} Primogems. It often comes sooner. [1]\n"
+            "- After that guaranteed one, the next 5-star is a fresh chance again. [1]"
+        )
+        return Answer(text, "exact", [_RATES_CITE], trace)
+    o = pulls.odds(0, s.banner, s.pity, s.guaranteed, s.copies)
+    first = fresh - min(s.pity, fresh - 1)
+    want = item if s.copies == 1 else f"{s.copies} copies of {item}"
+    state = f" from pity {s.pity}" if s.pity else ""
+    state += (" with" if s.pity else " when you have") + " the guarantee" if s.guaranteed else ""
+    primos = o.worst * WISH_PRICE
+    lines = [
+        f"**At most {o.worst:,} wishes{state} for {want}: {primos:,} Primogems.** [1]",
+        "",
+        f"- The next {any_item} of any kind comes within {first} wishes. [1]",
+    ]
+    if not s.guaranteed:
+        lines.append(
+            f"- If it isn't {item}, the one after it is guaranteed to be, within {fresh} more. [1]"
+        )
+    lines.append(
+        f"- That's the worst case. On average it takes about {o.expected:.0f} wishes, an estimate "
+        "that uses the community-measured soft pity. [1]"
+    )
+    trace |= {"worst": o.worst}
+    return Answer("\n".join(lines), "exact", [_RATES_CITE], trace)
 
 
 def _banner_line(b: dict) -> str:
@@ -517,19 +630,146 @@ def banner_answer(feed: dict | None, question: str, today: date | None = None) -
     return Answer("\n".join(lines), "exact", [cite], {"intent": "banners"})
 
 
+_PULL_ASK = re.compile(
+    r"\bwho(?:m)? (?:should|do|would|can) (?:i|we) (?:pull|wish|roll|summon)\b"
+    r"|\bwho to (?:pull|wish|roll|summon)\b|\bshould (?:i|we) (?:pull|wish|roll|summon|get)\b"
+    r"|\b(?:which|what) banners? (?:should|do|would) (?:i|we)\b"
+    r"|\bworth (?:it to )?(?:pull|wish|roll|summon)(?:ing)?\b|\bbanners? worth\b",
+    re.I,
+)
+# About a later banner, a copy count, or a team or weapon choice: not what's on now
+_NOT_PULL_NOW = re.compile(
+    r"\bnext\b|\bupcoming\b|\bfuture\b|\bcoming\b|\breruns?\b|\blater\b|\d\.\d|"
+    + _LEVEL
+    + r"|\bconstellations?\b|\brefinements?\b|\bstandard\b|\bchronicled\b|\bhow (?:many|much)\b"
+    r"|\bMy showcased characters:",
+    re.I,
+)
+_NOT_A_VERDICT = (
+    "**That's the official record, not a verdict.** Whether to pull depends on your account: who "
+    "you already have and what your teams are missing, your pity and guarantee, and whose "
+    "playstyle you enjoy. Tell me your Primogems, Fates and pity and I'll work out your odds."
+)
+
+
+def _first_sentence(text: str) -> str:
+    """The opening sentence of a talent's official text, past any heading or bullet."""
+    line = next((x for x in text.splitlines() if len(x.split()) > 4), "").strip(" ·")
+    return re.split(r"(?<=[.!?])\s", line)[0].rstrip(":")
+
+
+def _record_lines(m: Match, n: int) -> list[str]:
+    """What the official record says about a character or weapon, with nothing added."""
+    e = m.entity
+    if m.kind == "weapon":
+        sub = f", {e.secondary_stat} {_pct(e.secondary_value, e.secondary_stat)}"
+        atk = f", base ATK {e.base_atk:.0f}" if e.base_atk is not None else ""
+        lines = [f"- {e.rarity}★ {e.weapon_type}{atk}{sub if e.secondary_stat else ''}. [{n}]"]
+        if e.passive_name and e.passive_by_refinement:
+            lines.append(f"- {e.passive_name} (R1): {e.passive_by_refinement[0]} [{n}]")
+        return lines
+    stat = e.base_stats.bonus_stat if e.base_stats else None
+    grows = f", ascension stat {stat}" if stat else ""
+    lines = [f"- {e.rarity}★ {e.element} character who uses a {e.weapon_type}{grows}. [{n}]"]
+    for kind in ("skill", "burst"):
+        talent = next((t for t in e.talents if t.kind == kind), None)
+        if talent and (says := _first_sentence(talent.description)):
+            lines.append(f"- {_TALENT_LABEL[kind]}, {talent.name}: {says} [{n}]")
+    return lines
+
+
+def pull_advice(
+    store: EntityStore,
+    feed: dict | None,
+    question: str,
+    today: date | None = None,
+    hidden: Callable[[Match], bool] | None = None,
+) -> Answer | None:
+    """'Who should I pull?', 'Is X worth pulling?': what is on now and until when, and what the
+    official record says about it. The choice stays the player's: no opinion, no role, and
+    nothing about banners HoYoverse hasn't announced. `hidden` is the story-point filter."""
+    if not feed or not _PULL_ASK.search(question) or _NOT_PULL_NOW.search(question):
+        return None
+    today = today or datetime.now(UTC).date()
+    now = banners.active(feed, today)
+    if not now:
+        return None
+    named = store.find(question)
+    if len(named) > _COMPARE_MAX or not all(released(m) and m.kind != "artifact" for m in named):
+        return None
+    on_now: dict[str, list[dict]] = {}  # a 4-star is often on both character wishes
+    for b in now:
+        for name in b["five_stars"] + b["four_stars"]:
+            on_now.setdefault(name, []).append(b)
+    if len(named) > 1 and not all(m.entity.name in on_now for m in named):
+        return None  # "X for my Y team": how they fit together is for the guides
+    if named and named[0].kind == "character" and re.search(r"\bweapons?\b", question, re.I):
+        return None  # "her weapon": which one that is isn't in the banner data
+    notice = Citation(
+        1, f"Version {now[0]['version']} Event Wishes Notice", now[0]["source"], Tier.OFFICIAL
+    )
+    citations, lines = [notice], []
+
+    def describe(name: str, m: Match | None) -> None:
+        if on := on_now.get(name):
+            star = "" if name in on[0]["five_stars"] else ", as a featured 4-star"
+            where = " and ".join(b["name"] for b in on)
+            until = _long_date(max(b["end"] for b in on))
+            lines.append(f"**{name}** is on {where} until {until}{star}. [1]")
+        else:
+            lines.append(f"**{name}** isn't featured on an event wish right now. [1]")
+        if m is None or not released(m):
+            lines.append("- Their official record isn't in my data yet.")
+        elif hidden and hidden(m):
+            lines.append("- Past your story point, so I've left out the details.")
+        else:
+            n = len(citations) + 1
+            doc = "main" if m.kind == "weapon" else "overview"
+            citations.append(replace(_cite(m, doc), n=n))
+            lines.extend(_record_lines(m, n))
+        lines.append("")
+
+    if named:
+        for m in named:
+            describe(m.entity.name, m)
+    else:
+        lines += ["**On the wish banners now:**", ""]
+        wants_weapon = bool(re.search(r"\bweapons?\b", question, re.I))
+        kinds = {b["kind"] for b in now}
+        detail = "weapon" if wants_weapon and "weapon" in kinds else "character"
+        by_name = {m.entity.name: m for m in store.by_id.values()}
+        for b in now:
+            if b["kind"] == detail:
+                for name in b["five_stars"]:
+                    describe(name, by_name.get(name))
+        rest = [b for b in now if b["kind"] != detail or not b["five_stars"]]
+        if rest:
+            lines += ["Also on now:", *(_banner_line(b) for b in rest), ""]
+    lines.append(_NOT_A_VERDICT)
+    trace = {"intent": "pull_advice"}
+    if len(named) == 1:
+        trace["entity"] = named[0].entity.id
+    return Answer("\n".join(lines), "exact", citations, trace)
+
+
 def answer_exact(
     store: EntityStore,
     question: str,
     patches: dict | None = None,
     wish_banners: dict | None = None,
+    hidden: Callable[[Match], bool] | None = None,
 ) -> Answer | None:
     if on_now := banner_answer(wish_banners, question):
         return on_now
     if not_yet := unannounced_wishes(wish_banners, question):
         return not_yet
+    matches = store.find(question)
+    if sure := guarantee_answer(question, matches):
+        return sure
     if planned := pull_answer(question):
         return planned
-    matches = store.find(question)
+    if advice := pull_advice(store, wish_banners, question, hidden=hidden):
+        return advice
     if not matches and (cost := wish_cost_answer(question)):
         return cost
     if not matches and is_patch_question(question):

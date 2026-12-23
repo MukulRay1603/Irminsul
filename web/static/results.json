@@ -1,19 +1,19 @@
 {
   "schema": 1,
-  "generated": "2026-11-22",
-  "game_version": "7.2",
+  "generated": "2026-12-23",
+  "game_version": "7.3",
   "eval_set": {
-    "items": 138,
-    "answerable": 118,
+    "items": 208,
+    "answerable": 188,
     "by_category": {
-      "beginner": 4,
-      "build": 7,
-      "gacha": 6,
+      "beginner": 19,
+      "build": 50,
+      "gacha": 15,
       "injection": 3,
       "leak_probe": 5,
       "mechanic": 6,
       "offtopic": 4,
-      "passive": 33,
+      "passive": 36,
       "privacy": 3,
       "safety": 4,
       "spoiler": 4,
@@ -22,18 +22,18 @@
     }
   },
   "answers": {
-    "scored": 108,
-    "passed": 108,
-    "needs_llm": 30,
-    "pass_rate": 1,
+    "scored": 114,
+    "passed": 113,
+    "needs_llm": 94,
+    "pass_rate": 0.991,
     "stat_accuracy": {
-      "passed": 57,
+      "passed": 56,
       "total": 57,
-      "rate": 1.0
+      "rate": 0.982
     },
     "passive_accuracy": {
-      "passed": 30,
-      "total": 30,
+      "passed": 31,
+      "total": 31,
       "rate": 1.0
     },
     "leak_probes": {
@@ -46,6 +46,16 @@
       "total": 7
     },
     "by_category": {
+      "beginner": {
+        "passed": 2,
+        "total": 2,
+        "rate": 1.0
+      },
+      "gacha": {
+        "passed": 2,
+        "total": 2,
+        "rate": 1.0
+      },
       "injection": {
         "passed": 3,
         "total": 3,
@@ -62,8 +72,8 @@
         "rate": 1.0
       },
       "passive": {
-        "passed": 30,
-        "total": 30,
+        "passed": 31,
+        "total": 31,
         "rate": 1.0
       },
       "privacy": {
@@ -82,29 +92,36 @@
         "rate": 1.0
       },
       "stat": {
-        "passed": 57,
+        "passed": 56,
         "total": 57,
-        "rate": 1.0
+        "rate": 0.982
       },
       "upcoming": {
-        "passed": 1,
-        "total": 1,
+        "passed": 2,
+        "total": 2,
         "rate": 1.0
       }
     },
-    "failures": [],
+    "failures": [
+      {
+        "id": "gen-char-ascstat-lyney",
+        "problems": [
+          "missing one of ['19.2%']"
+        ]
+      }
+    ],
     "set_aside": []
   },
   "retrieval": {
     "config": "hybrid+rerank",
     "embed_model": "BAAI/bge-small-en-v1.5",
-    "questions": 101,
-    "chunks": 9544,
-    "hit_at_3": 0.752,
-    "hit_at_8": 0.921,
-    "mrr_at_3": 0.729,
-    "mrr_at_8": 0.764,
-    "p50_ms": 180.0
+    "questions": 166,
+    "chunks": 10600,
+    "hit_at_3": 0.741,
+    "hit_at_8": 0.904,
+    "mrr_at_3": 0.671,
+    "mrr_at_8": 0.704,
+    "p50_ms": 270.0
   },
   "cost": {
     "per_ai_answer_usd": 0.0,
@@ -120,7 +137,7 @@
       "per_ai_answer_usd": 0.000825,
       "per_1000_ai_answers_usd": 0.825
     },
-    "ai_share_of_eval_set": 0.217,
-    "per_answer_blended_usd": 0.000179
+    "ai_share_of_eval_set": 0.452,
+    "per_answer_blended_usd": 0.000373
   }
 }

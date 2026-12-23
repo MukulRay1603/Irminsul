@@ -8,6 +8,7 @@ missing a number it needs goes on to the normal path instead of being guessed at
 import re
 from datetime import UTC, datetime, timedelta
 
+from irminsul.engine.entities import EntityStore, Match, released
 from irminsul.engine.types import Answer, Citation
 
 FORMULAS = "https://library.keqingmains.com/combat-mechanics/damage/damage-formula"
@@ -227,3 +228,120 @@ def farm_today(question: str, planner: dict | None, names, now: datetime) -> Ans
         text += "\n".join(f"- {line} (another day)" for line in later)
     text += "\n\nI can only see the characters you display in your in-game showcase."
     return Answer(text, "exact", [cite], {"intent": "farm_today"})
+
+
+# ---- where and when to farm for one character or weapon ------------------------------------
+_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_FARM = re.compile(
+    r"\bfarm\w*\b|\bwhere\b|\b(?:what|which) days?\b|\bdomains?\b|\bwhen (?:can|do|should) i\b",
+    re.I,
+)
+_TALENT_MATS = re.compile(
+    r"\btalent[- ]?(?:level(?:ing|[- ]?up)? )?(?:books?|mat(?:erial)?s?)\b"
+    r"|\bweekly (?:boss )?(?:mat(?:erial)?s?|drops?)\b",
+    re.I,
+)
+_TALENT_TOPIC = re.compile(r"\btalents?\b|\bbooks?\b|\bmat(?:erial)?s?\b", re.I)
+_FARM_FOR = re.compile(r"\bfarm(?:ing)?\b(?! (?:with|as|using)\b)", re.I)
+_WEAPON_MATS = re.compile(r"\bmat(?:erial)?s?\b|\bfarm\w*\b|\bascend(?:ing)?\b", re.I)
+# Things the planner doesn't hold, and questions that want advice or a count
+_NOT_FARM = re.compile(
+    r"\bartifacts?\b|\bsets?\b|\bmora\b|\bexp\b|\bprimo\w*|\bhow (?:many|much)\b|\bworth\b"
+    r"|\bgood\b|\bteams?\b|\bbuilds?\b|\bspecialt(?:y|ies)\b|\b(?:world|normal|field) boss\w*"
+    r"|\brefine\w*|\bforg(?:e|ing)\b|\bbillets?\b|\bblueprints?\b|\bprototypes?\b|\bfirst\b",
+    re.I,
+)
+_FARM_MAX = 4
+
+
+def _day_list(days: list[int]) -> str:
+    names = [_DAYS[d - 1] for d in sorted({*days, 7})]  # every series is open on Sunday
+    return ", ".join(names[:-1]) + f" and {names[-1]}"
+
+
+def _farm_character(row: dict, planner: dict, day: int | None) -> list[str]:
+    lines = []
+    for key in row.get("books", []):
+        book = planner["books"].get(key)
+        if not book:
+            continue
+        where = book["domain"] + (f" ({book['region']})" if book.get("region") else "")
+        today = "" if day is None else " Open today." if day in (*book["days"], 7) else ""
+        lines.append(
+            f"- **{book['name']}** talent books: {where}, on {_day_list(book['days'])}.{today} "
+            f"({', '.join(book['items'])}) [1]"
+        )
+    if lines and row.get("weekly"):
+        lines.append(f"- Weekly boss material: {row['weekly']} [1]")
+    return lines
+
+
+def _farm_weapon(row: dict, planner: dict, day: int | None) -> list[str]:
+    series = planner["weapon_materials"].get(row["material"])
+    if not series:
+        return []
+    today = " Open today." if day is not None and day in (*series["days"], 7) else ""
+    return [
+        f"- Domain ascension materials: {series['domain']}, on {_day_list(series['days'])}."
+        f"{today} ({', '.join(series['items'])}) [1]"
+    ]
+
+
+def farm_for(
+    question: str, planner: dict | None, store: EntityStore, now: datetime
+) -> Answer | None:
+    """'Where do I farm Ayaka's talents?': the domain, days and items for the characters and
+    weapons a question names, from the planner's game data. The planner holds no ascension
+    bosses, local specialties or enemy drops, so the answer says so instead of guessing."""
+    roster = _ROSTER.search(question)
+    question = _ROSTER.sub(" ", question)
+    if not planner or _NOT_FARM.search(question):
+        return None
+    named = store.find(question)
+    if not 1 <= len(named) <= _FARM_MAX or not all(released(m) for m in named):
+        return None
+    kinds = {m.kind for m in named}
+    farm, talents = _FARM.search(question), _TALENT_TOPIC.search(question)
+    about_talents = _TALENT_MATS.search(question) or (
+        farm and re.search(r"\btalents?\b|\bbooks?\b", question, re.I)
+    )
+    if "artifact" in kinds:
+        return None
+    if "character" in kinds:
+        if not about_talents and re.search(r"\bascen\w*|\bweapons?\b|\bboss\w*", question, re.I):
+            return None  # only what the planner doesn't hold was asked for
+        if not (about_talents or (farm and talents) or _FARM_FOR.search(question)):
+            return None
+    elif not _WEAPON_MATS.search(question):
+        return None
+
+    day = None
+    if roster and roster.group(2) and roster.group(2).lower() in planner["reset"]["servers"]:
+        day = server_weekday(planner, roster.group(2).lower(), now)
+    rows = {r["id"]: r for r in planner["characters"] + planner["weapons"]}
+
+    def lines_for(m: Match) -> list[str]:
+        row = rows.get(m.entity.id)
+        if row is None:
+            return []
+        return (_farm_weapon if m.kind == "weapon" else _farm_character)(row, planner, day)
+
+    found = {m.entity.name: lines for m in named if (lines := lines_for(m))}
+    if len(found) < len(named):
+        return None  # a missing name would read as "nothing to farm"
+    parts = [f"**Where to farm for {name}:**\n" + "\n".join(x) for name, x in found.items()]
+    held = []
+    if "character" in kinds:
+        held += ["talent books", "weekly boss material names"]
+    if "weapon" in kinds:
+        held.append("weapon domain materials")
+    listed = f"{', '.join(held[:-1])} and {held[-1]}" if len(held) > 1 else held[0]
+    note = (
+        f"My farming data covers {listed}. It doesn't list ascension bosses, local "
+        "specialties or enemy drops."
+    )
+    cite = Citation(1, "Domain schedule", SCHEDULE, "official", "planner#books")
+    trace = {"intent": "farm_for"}
+    if len(named) == 1:
+        trace["entity"] = named[0].entity.id
+    return Answer("\n\n".join([*parts, note]), "exact", [cite], trace)

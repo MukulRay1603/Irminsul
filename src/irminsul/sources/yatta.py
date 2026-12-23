@@ -341,8 +341,11 @@ class YattaSource:
         return self._get(f"{self.lang}/dailyDungeon")
 
     def artifact_sets(self, fetched_at: datetime, version: str) -> Iterator[ArtifactSet]:
-        for item in self._get(f"{self.lang}/reliquary")["items"].values():
-            yield parse_artifact_set(item, fetched_at, version)
+        for game_id, item in self._get(f"{self.lang}/reliquary")["items"].items():
+            try:
+                yield parse_artifact_set(item, fetched_at, version)
+            except Exception:
+                log.exception("failed to parse artifact set %s", game_id)
 
     # ---- lore (story-safe mode) --------------------------------------------------------
     def changelog(self) -> dict[str, Any]:
