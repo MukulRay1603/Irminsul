@@ -295,6 +295,27 @@ def read_stash(question: str) -> Stash | None:
     )
 
 
+_HAS_GUARANTEE = re.compile(
+    r"\b(?:i'?m|i am|already|currently|have (?:a|the|my))\s+guarantee"
+    r"|\blost (?:my|the|a) (?:50|fifty)",
+    re.I,
+)
+
+
+def read_guarantee(question: str, weapon: bool = False) -> Stash:
+    """The state behind 'how many wishes to guarantee...?'. There "guarantee" is the goal, not
+    something the player has, unless they say so ("I'm guaranteed")."""
+    pity, copy, refine = (p.search(question) for p in (_PITY, _COPIES, _REFINE))
+    weapon = weapon or bool(re.search(r"\bweapons?\b", question, re.I) or refine)
+    return Stash(
+        0,
+        _int(pity and (pity.group(1) or pity.group(2))),
+        bool(_HAS_GUARANTEE.search(question)),
+        int(copy.group(1)) + 1 if copy else int(refine.group(1)) if refine else 1,
+        "weapon" if weapon else "character",
+    )
+
+
 def target_version(question: str) -> tuple[tuple[int, int], int] | None:
     """The version (and phase) a question names, if any."""
     m = _VERSION.search(question)

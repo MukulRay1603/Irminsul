@@ -139,9 +139,7 @@ def main() -> None:
     old = json.loads(args.old.read_text(encoding="utf-8")) if args.old and args.old.exists() else {}
     report = None
     try:  # offline answers: no model, no network
-        from irminsul.engine.engine import Engine
-        from irminsul.engine.entities import EntityStore
-        from irminsul.engine.evaluate import evaluate
+        from irminsul.engine.evaluate import engine_for, evaluate
         from irminsul.engine.guards import GuardConfig, version_from_manifest
 
         manifest = json.loads((args.build / "manifest.json").read_text(encoding="utf-8"))
@@ -154,7 +152,7 @@ def main() -> None:
             from irminsul.retrieval.index import HybridIndex
 
             index = HybridIndex.load(args.index)
-        report = evaluate(Engine(EntityStore.load(args.build), index, None, cfg), args.build)
+        report = evaluate(engine_for(args.build, index, cfg=cfg), args.build)
     except Exception as exc:  # the gate holds the build rather than crash the job
         print(f"offline eval failed: {exc}", file=sys.stderr)
     decision = decide(old, args.build, datetime.now(UTC), report, args.max_new)

@@ -1,7 +1,7 @@
 """The answer engine.
 
 Order of operations (cheapest and safest first):
-1. guards: refuse injection, leaks/future versions and off-topic questions (no LLM)
+1. guards: refuse injection, leaks/future versions and clearly off-topic questions (no LLM)
 2. cache: identical questions are answered once (per story point)
 3. story-safe mode: a question naming a character released after the player's story point
    gets a gentle "past your story point" reply instead of the answer
@@ -127,6 +127,11 @@ ALLOWANCE_REPLY = (
 SOURCE_WORDS = 180
 MAX_NAMED_PAGES = 4  # pages added for characters the question names
 MIN_SEARCH_HITS = 4  # what search found keeps at least this many places
+# A question that says nothing recognisable from the game ("how do I get stronger?") is searched,
+# but only reaches the model when a passage looks related. The re-ranker scores a clear match
+# above 0 and an unrelated passage around -10; on 45 sample questions this floor stopped about half
+# the unrelated ones ("capital of France" -9.8) and kept 26 of the 27 real ones.
+MIN_VAGUE_SCORE = -9.0
 # "What should I build next?" is about the player's own account
 _ABOUT_ME = re.compile(r"\b(?:my|mine|i|i'?m|me)\b", re.I)
 MAX_PROFILES = 8
@@ -450,9 +455,16 @@ class Engine:
         kqm_on = "kqm" not in self.exclude_tiers
         return (
             calc.calculate(question, self.planner, formulas=kqm_on)
+            or calc.farm_for(question, self.planner, self.store, datetime.now(UTC))
             or calc.farm_today(question, self.planner, self._roster_names, datetime.now(UTC))
             or self._fates_answer(question)
-            or answer_exact(self.store, question, self.patches, self.banners)
+            or answer_exact(
+                self.store,
+                question,
+                self.patches,
+                self.banners,
+                lambda m: story.hides(point, getattr(m.entity, "revealed_in", None)),
+            )
         )
 
     def _fates_answer(self, question: str) -> Answer | None:
@@ -709,6 +721,11 @@ class Engine:
             trace["spoiler_filter"] = story.filter_info(point, report.get("hidden", 0))
         if not hits and point and report.get("hidden"):
             return Answer(STORY_HIDDEN_REPLY.format(label=point.label), "spoiler", trace=trace)
+        if hits and max(h.score for h in hits) < MIN_VAGUE_SCORE:
+            named = bool(self.store.find(question))
+            if not guards.names_the_game(question, named, self.store.vocabulary):
+                hits = []  # nothing related: the honest reply, without spending an AI answer
+                trace["guard"] = "nothing_related"
         if not hits:
             return Answer(NO_SOURCES_REPLY, "rag_empty", trace=trace)
         citations = [

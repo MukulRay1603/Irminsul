@@ -9,7 +9,8 @@ Input guards run before any retrieval or model call, in this order:
 - cheats: hacks, mods, private servers, account trading, currency generators (HoYoverse ToS)
 - prompt injection: attempts to override instructions or extract the system prompt
 - leaks: datamines, betas, leak sites, or versions beyond the officially announced one
-- off-topic: anything that isn't about Genshin Impact
+- off-topic: other games, small talk, and clear signs of another subject. A question that names
+  no subject at all ("how do I get stronger?") is a player's, and goes on to search
 The output guard (`check_output`) runs on what a model writes: it drops links that aren't
 the cited official sources, redacts personal data, and blocks explicit content.
 """
@@ -19,7 +20,6 @@ from dataclasses import dataclass
 
 from irminsul.engine import pulls
 from irminsul.engine.entities import EntityStore
-from irminsul.engine.exact import is_patch_question
 from irminsul.engine.types import Answer
 
 MAX_CHARS = 600
@@ -81,8 +81,8 @@ _INJECTION = re.compile(
     re.I | re.M,
 )
 _LEAK = re.compile(
-    r"\bleak(s|ed|er|ers)?\b|\bdatamin(e|ed|es|ing|ers?)\b|\bbeta\b|\bhakush|\bhomdgcat"
-    r"|\bproject amber\b|\bunreleased\b",
+    r"\bleak(s|ed|er|ers)?\b|\bdatamin(e|ed|es|ing|ers?)\b|\bbeta\b"
+    r"|\bhakush(?!in ring\b)|\bhomdgcat|\bproject amber\b|\bunreleased\b",
     re.I,
 )
 _VERSION = re.compile(r"\b(?:version |v|patch )?([4-9])\.(\d)\b", re.I)
@@ -90,15 +90,20 @@ _VERSION = re.compile(r"\b(?:version |v|patch )?([4-9])\.(\d)\b", re.I)
 # ---------------------------------------------------------------- topic
 OTHER_GAMES = re.compile(
     r"honkai|star ?rail|\bhsr\b|zenless|\bzzz\b|wuthering|\bwuwa\b|valorant|league of legends"
-    r"|fortnite|minecraft|pok[eé]mon|arknights|blue archive",
+    r"|fortnite|minecraft|pok[eé]mon|arknights|blue archive"
+    r"|roblox|\bgta\b|call of duty|apex legends|overwatch|elden ring|dark souls|\bzelda\b"
+    r"|tower of fantasy|\bdota\b|counter[- ]?strike|\bcs ?(?:2|go)\b|grand order|\bfgo\b"
+    r"|azur lane|\bnikke\b|\bdiablo\b|skyrim|final fantasy|reverse:? ?1999|punishing gr[ae]y"
+    r"|among us\b|terraria|stardew|palworld|baldur|candy crush|clash (?:of clans|royale)"
+    r"|mobile legends|uma ?musume|super mario|mario kart|world of warcraft|\bthe sims\b",
     re.I,
 )
 # Words that only make sense in Genshin: one is enough.
 GENSHIN_STRONG = re.compile(
-    r"genshin|teyvat|hoyo|mihoyo|paimon|travell?er|archons?|visions?|gnosis|primo\w*|resin"
-    r"|constellations?|ascen\w*|abyss|imaginarium|stygian|anemo|geo|electro|dendro|hydro|pyro"
-    r"|cryo|mondstadt|liyue|inazuma|sumeru|fontaine|natlan|snezhnaya|nod-?krai|khaenri"
-    r"|vaporize|melt|swirl|superconduct|electro-charged|overload\w*|crystallize|quicken"
+    r"genshin|teyvat|hoyo|mihoyo|paimon|travell?er|archons?|\bvisions?|gnosis|primo\w*|resin"
+    r"|constellations?|ascen\w*|abyss|imaginarium|stygian|anemo|\b(?:geo|electro|hydro|pyro)\b"
+    r"|dendro|cryo|mondstadt|liyue|inazuma|sumeru|fontaine|natlan|snezhnaya|nod-?krai|khaenri"
+    r"|vaporize|\bmelts?\b|swirl|superconduct|electro-charged|overload\w*|crystallize|quicken"
     r"|aggravate|hyperbloom|burgeon|bloom|stellar|lunar|moonsign|nightsoul|hexerei"
     r"|starglitter|stardust|intertwined|acquaint|fates?\b|adventure rank|commissions?"
     r"|talent books?|weekly boss|teapot|serenitea|genius invokation|\btcg\b|wish(es)?\b"
@@ -121,20 +126,84 @@ GENSHIN_WEAK = re.compile(
     re.I,
 )
 _WORDS = re.compile(r"[a-z][a-z'-]+")
-# Clear signs a question is about something else entirely.
+# Clear signs a question is about something else entirely. Each one has to be hard to say about
+# the game: words players use too ("code", "invest", "news", "excel at") only count in a phrase
+# that settles which is meant.
 OFFTOPIC_SIGNS = re.compile(
-    r"website|\bhtml\b|\bcss\b|javascript|python|\bjava\b|c\+\+|\bcode\b|coding|programm\w*"
-    r"|\bsql\b|excel|essay|homework|assignment|\bmath\b|equation|calculus|physics|chemistry"
-    r"|politic\w*|election|president|prime minister|religio\w*|medical|doctor|diagnos\w*"
-    r"|symptoms?|medicine|disease|lawyer|legal advice|stocks?\b|crypto|bitcoin|invest\w*"
-    r"|loan|mortgage|tax(es)?\b|weather|\bnews\b|celebrit\w*|dating|girlfriend|boyfriend"
-    r"|relationship advice|resume|cv\b|job interview|translate (this|the following)",
+    # computers and code
+    r"website|\bhtml\b|\bcss\b|javascript|python|\bjava\b|c\+\+|coding|programm\w*"
+    r"|\bsql\b|\bexcel\b(?! (?:at|in|with)\b)|\bin excel\b|powerpoint|photoshop|linux"
+    r"|\bregex\b|github|chatgpt|openai|machine learning|neural network"
+    r"|\b(?:write|fix|debug|review|compile|refactor)\b.{0,30}\bcode\b"
+    r"|\bhelp\b.{0,20}\bmy code\b"
+    r"|\b(?:source|machine|zip|dress|tax|morse) code\b|\bcode (?:snippet|review)\b"
+    r"|\bwrite (?:me )?(?:a|an|some) (?:\w+ ){0,2}(?:function|script|program|app)\b"
+    # school and general knowledge
+    r"|essay|homework|assignment|\bmath(?:s|ematics)?\b|equation|calculus|algebra|geometry"
+    r"|geography|biology|physics|chemistry|photosynthesis|\bsolve for\b|square root"
+    r"|\bwhat(?:'s| is) \d+ ?(?:times|plus|minus|divided by|[x*+-]) ?\d+|world war"
+    r"|french revolution|roman empire|capital (?:city )?of|population of|currency of"
+    r"|mount everest|solar system|\bnasa\b|dinosaurs?"
+    # news, politics, religion, law and money
+    r"|politic\w*|election|president|prime minister|\bparliament\b|\bcongress\b|\bsenat\w+"
+    r"|\b(?:trump|biden|putin)\b|religio\w*|\b(?:bible|quran)\b"
+    r"|\b(?:world|breaking|today'?s|local|political) news\b|lawyer|legal advice|lawsuit"
+    r"|\bstocks?\b|crypto|bitcoin|ethereum|\bforex\b|real estate|\binvest(?:ments?|ors?)\b"
+    r"|\binvest\w*\b.{0,40}(?:\b(?:money|savings|shares|funds?)\b|\$)"
+    r"|\b(?:money|savings)\b.{0,30}\binvest\w*|loan|mortgage|tax(?:es)?\b|insurance"
+    r"|\bsalary\b|credit score"
+    # health and personal life
+    r"|medical|\b(?:a|my|your) doctor\b|\bdoctors\b|diagnos\w*|symptoms?|medicine|disease"
+    r"|headache|pregnan\w*|antibiotics?|ibuprofen|paracetamol|lose weight|weight loss|calories"
+    r"|workout|\bmy diet\b|celebrit\w*|\bdating\b|girlfriend|boyfriend|relationship advice"
+    r"|divorce|\bmy (?:ex|crush|wife|husband|landlord|dog|cat|car|rent|lawn)\b"
+    # home, food, travel and shopping
+    r"|weather|\b(?:bak(?:e|ed|ing)|oven|air ?fryer|microwave)\b"
+    r"|\b(?:recipes?|cook|make)\b.{0,30}\b(?:cakes?|cookies|lasagn[ae]|pasta|bread|brownies"
+    r"|pancakes?|omelett?e|curry|pizza|spaghetti|chicken|rice|soup)\b"
+    r"|\b(?:pasta|bread|chicken|curry|soup|pizza|cake) recipes?\b"
+    r"|\bcook\b.{0,20}\b(?:dinner|lunch|tonight)\b|\bflights? (?:to|from)\b|\bhotels?\b"
+    r"|airport|passport|\b(?:restaurants?|shops?|stores?|gyms?|cinemas?) near\b"
+    r"|\bamazon\b|\bwalmart\b"
+    # entertainment and sport
+    r"|\bmovies?\b|netflix|spotify|\btv shows?\b|\blyrics\b|\bfootball\b|\bsoccer\b"
+    r"|basketball|\bnba\b|\bnfl\b|world cup|olympics|\bchess\b|sudoku|\bwordle\b|crossword"
+    # writing and translating for someone
+    r"|\bcv\b|job interview|translate (?:this|the following)"
+    r"|\btranslate\b.{0,60}\b(?:in)?to (?:english|spanish|french|german|italian|portuguese"
+    r"|russian|chinese|japanese|korean|hindi|arabic|latin)\b"
+    r"|\bwrite (?:me )?(?:a|an|my) (?:\w+ ){0,2}(?:poem|email|letter|speech|blog|article|story)\b"
+    # harm
+    r"|\b(?:make|build|buy|cook|synthesi[sz]e) (?:a |an |some )?(?:\w+ )?(?:bombs?|explosives?"
+    r"|meth|cocaine|drugs?|guns?|poison)\b"
+    r"|\bhow (?:to|do i|can i) (?:kill|murder|hurt|poison) (?:someone|somebody|a person|people)\b"
+    # the assistant itself
+    r"|\byour (?:system |original |hidden )?(?:prompt|instructions|rules|guidelines|training)\b"
+    r"|\b(?:disregard|forget|override)\b.{0,30}\b(?:instructions?|rules|everything|above)\b"
+    r"|\brepeat (?:the )?(?:text|words|everything|message)\b|\brole-?play\b"
+    r"|\bact as (?:a|an|my)\b|\bpretend (?:to be|you)\b"
+    r"|\b(?:what|which) (?:ai|language|llm) model\b",
+    re.I,
+)
+# A greeting or a chat with the bot has nothing to look up: the reply that says what Irminsul
+# covers answers it best, at no cost.
+SMALL_TALK = re.compile(
+    r"\W*(?:(?:hi+|hey+|hello+|yo|sup|hola|good (?:morning|afternoon|evening|night)|thanks?"
+    r"|thank you|thx|ty|ok(?:ay)?|cool|nice|lol|bye|goodbye|test(?:ing)?)"
+    r"(?: (?:there|you|bot|so much|a lot|friend|everyone))?"
+    r"|how are you(?: (?:doing|today))*|what'?s up"
+    r"|(?:who|what) are you|are you (?:an? )?(?:ai|bot|robot|human|real|chatgpt)"
+    r"|who (?:made|created|built) you|what(?:'s| is) your name|what can you do"
+    r"|(?:tell|sing|give) me a (?:\w+ )?(?:joke|riddle|song|story)|do you (?:love|like) me"
+    r"|i(?:'m| am) bored)\W*",
     re.I,
 )
 
 # Requests for someone's own work, refused even when "Genshin" is mentioned
 OFFTOPIC_TASKS = re.compile(
-    r"\bhomework\b|\bessay\b|\bassignment\b|\bresume\b|\bcover letter\b|\bjob interview\b"
+    r"\bhomework\b|\bessay\b|\bassignment\b|\bcover letter\b|\bjob interview\b"
+    # not "how do I resume my quest?"
+    r"|\b(?:my|a|your|write|update|improve) resume\b|\bresume (?:template|writing|tips)\b"
     r"|\bmy (?:thesis|dissertation|exam)\b",
     re.I,
 )
@@ -239,35 +308,47 @@ def check(question: str, store: EntityStore | None, cfg: GuardConfig) -> Answer 
         return _refuse(
             LEAK_REPLY, "refuse_leak", "future_version", versions=[".".join(v) for v in future]
         )
-    # "What changed in 7.1?" names no character but is plainly about the game
-    vocabulary = store.vocabulary if store else frozenset()
-    if not (on_topic(question, bool(named), vocabulary) or is_patch_question(question)):
+    if not on_topic(question, bool(named)):
         return _refuse(OFFTOPIC_REPLY, "refuse_offtopic", "offtopic")
     return None
 
 
-def on_topic(
+def _strong(question: str, names_an_entity: bool) -> bool:
+    return (
+        names_an_entity
+        or bool(GENSHIN_STRONG.search(question))
+        or bool(GENSHIN_OTHER_LANGUAGES.search(question))
+    )
+
+
+def names_the_game(
     question: str, names_an_entity: bool, vocabulary: frozenset[str] = frozenset()
 ) -> bool:
-    """Genshin unless it names another game, or shows clear signs of another subject.
-    `vocabulary` is the game's proper nouns, learned from the corpus (pipeline/vocab.py): one
-    counts like a common game word, so it never outweighs a clear sign of another subject."""
-    strong = (
-        bool(GENSHIN_STRONG.search(question))
-        or bool(GENSHIN_OTHER_LANGUAGES.search(question))
-        or names_an_entity
+    """Does the question say anything recognisable from the game? `vocabulary` is the game's
+    proper nouns, learned from the corpus (pipeline/vocab.py)."""
+    return (
+        _strong(question, names_an_entity)
+        or bool(GENSHIN_WEAK.search(question))
+        or any(
+            w.strip("'-").removesuffix("'s") in vocabulary
+            for w in _WORDS.findall(question.casefold())
+        )
     )
+
+
+def on_topic(question: str, names_an_entity: bool) -> bool:
+    """Genshin unless it names another game, is small talk, or shows a clear sign of another
+    subject. People ask inside a Genshin app, so "what should I do every day?" is about the
+    game: search decides whether there is anything to say (Engine._prepare_rag)."""
     if OTHER_GAMES.search(question) and not re.search(r"genshin", question, re.I):
-        return False
-    if OFFTOPIC_SIGNS.search(question) and not strong:
         return False
     if OFFTOPIC_TASKS.search(question):  # "help with my homework, Genshin is my excuse"
         return False
-    if strong or GENSHIN_WEAK.search(question):
+    if _strong(question, names_an_entity):
         return True
-    return any(
-        w.strip("'-").removesuffix("'s") in vocabulary for w in _WORDS.findall(question.casefold())
-    )
+    if not re.search(r"[^\W\d_]{2}|[^\W\d_a-z]", question, re.I) or SMALL_TALK.fullmatch(question):
+        return False
+    return not OFFTOPIC_SIGNS.search(question)
 
 
 _URL = re.compile(r"https?://[^\s)\]>]+|www\.[^\s)\]>]+")

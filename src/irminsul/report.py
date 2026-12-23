@@ -71,15 +71,13 @@ def _ratio(text: str | None) -> dict | None:
 
 
 def answers(build: Path) -> tuple[dict, str | None]:
-    from irminsul.engine.engine import Engine
-    from irminsul.engine.entities import EntityStore
-    from irminsul.engine.evaluate import evaluate
+    from irminsul.engine.evaluate import engine_for, evaluate
     from irminsul.engine.guards import GuardConfig, version_from_manifest
 
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
     live = version_from_manifest(manifest.get("sources", {}).get("yatta", {}).get("game_version"))
     cfg = GuardConfig(live, (live[0], live[1] + 1)) if live else GuardConfig()
-    report = evaluate(Engine(EntityStore.load(build), None, None, cfg), build)
+    report = evaluate(engine_for(build, cfg=cfg), build)
     cats = report["by_category"]
     refusals = [_ratio(cats.get(c.value)) for c in REFUSAL_PROBES]
     refusals = [r for r in refusals if r]

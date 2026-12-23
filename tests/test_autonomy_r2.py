@@ -9,7 +9,7 @@ import pytest
 
 from irminsul.engine import pulls
 from irminsul.engine.entities import EntityStore
-from irminsul.engine.guards import on_topic
+from irminsul.engine.guards import names_the_game, on_topic
 from irminsul.pipeline import freshness
 from irminsul.pipeline.recheck import (
     CHANGED,
@@ -289,11 +289,13 @@ def test_proper_nouns_come_from_the_corpus():
     assert "hexenzirkel" in words and "water" not in words and "sonata" not in words
 
 
-def test_a_corpus_word_counts_as_on_topic_but_never_beats_an_offtopic_sign():
+def test_a_corpus_word_names_the_game_but_never_beats_an_offtopic_sign():
     vocab = frozenset({"pohjola"})
-    assert on_topic("Tell me about Pohjola", False, vocab)
-    assert not on_topic("Tell me about Pohjola", False)
-    assert not on_topic("Write python code for Pohjola", False, vocab)
+    assert names_the_game("Tell me about Pohjola", False, vocab)
+    # An unknown word is searched too; it just needs a related passage to reach the model
+    assert not names_the_game("Tell me about Pohjola", False)
+    assert on_topic("Tell me about Pohjola", False)
+    assert not on_topic("Write python code for Pohjola", False)
 
 
 def store(tmp_path, vocabulary=None):

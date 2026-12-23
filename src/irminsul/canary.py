@@ -43,15 +43,13 @@ MIN_SHARE = 0.9  # the live site must pass this share of what passes offline
 
 def _offline(build: Path) -> list[tuple[EvalItem, str]]:
     """(item, route) for items this build answers correctly with no model and no index."""
-    from irminsul.engine.engine import Engine
-    from irminsul.engine.entities import EntityStore
-    from irminsul.engine.evaluate import REFUSE_ROUTES
+    from irminsul.engine.evaluate import REFUSE_ROUTES, engine_for
     from irminsul.engine.guards import GuardConfig, version_from_manifest
 
     manifest = json.loads((build / "manifest.json").read_text(encoding="utf-8"))
     live = version_from_manifest(manifest.get("sources", {}).get("yatta", {}).get("game_version"))
     cfg = GuardConfig(live, (live[0], live[1] + 1)) if live else GuardConfig()
-    engine = Engine(EntityStore.load(build), None, None, cfg)
+    engine = engine_for(build, cfg=cfg)
     items, _ = resolve(load(), build)
     picked, exact = [], 0
     for item in sorted(items, key=lambda i: i.id):

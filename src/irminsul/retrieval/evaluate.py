@@ -47,10 +47,9 @@ def needs_search(build: Path) -> dict[str, str]:
     """The questions this build can't answer straight from its records: id -> what the app
     asks search. Search is never asked the others, so they say nothing about it: they were
     84 of the 92 questions that decided whether December's builds could publish."""
-    from irminsul.engine.engine import Engine
-    from irminsul.engine.entities import EntityStore
+    from irminsul.engine.evaluate import engine_for
 
-    engine = Engine(EntityStore.load(build), None, None)
+    engine = engine_for(build)
     return {
         i.id: engine.with_full_names(i.question)
         for i in load()
