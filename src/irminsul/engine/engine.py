@@ -96,6 +96,15 @@ _WISH_SLANG = re.compile(r"\b50\s*/\s*50\b|\bpity\b", re.I)
 _CONSTELLATION = re.compile(r"\bc[1-6]\b|\bconstellations?\b", re.I)
 
 
+_STORY_DOC = re.compile(r"#lore-|^book/|^quest/")
+_GAMEPLAY = re.compile(
+    r"\b(?:teams?|comps?|builds?|rotations?|weapons?|artifacts?|sets?|dps|supports?|f2p|pull"
+    r"|replace\w*|instead|better|best|good|need|worth|stellar|c[0-6]|r[1-5]|vs|or)\b"
+    r"(?!.*\b(?:lore|story|quest|book|who (?:is|was))\b)",
+    re.I,
+)
+
+
 def _about_teams(text: str) -> int:
     return text.count("party") + text.count("reaction")
 
@@ -603,11 +612,14 @@ class Engine:
         In "Qiqi or Diona with Mitya?" search can spend all its places on one of the three.
         Each gets its build page, or its passive talents while there's no guide. They take the
         places of the lowest hits, so an answer costs no more than before."""
+        found = hits
+        if _GAMEPLAY.search(question):  # story text can't say who to team with
+            hits = [h for h in hits if not _STORY_DOC.search(h.chunk.doc_id)]
         by_doc: dict[str, object] = {}
         for c in getattr(self.index, "chunks", []):
             by_doc.setdefault(c.doc_id, c)
         have = {h.chunk.doc_id for h in hits}
-        extra = []
+        extra, spare = [], []
         for match in self.store.find(question):
             if match.kind != "character" or len(extra) >= MAX_NAMED_PAGES:
                 continue
@@ -635,10 +647,13 @@ class Engine:
             if not allowed or have & {c.doc_id for c in allowed}:
                 continue
             # With no guide, the passive about the party and reactions says most about teams
-            best = allowed[0] if builds else max(allowed, key=lambda c: _about_teams(c.text))
-            extra.append(whole_passage(best))
+            if not builds:
+                allowed.sort(key=lambda c: -_about_teams(c.text))
+                spare += allowed[1:4]
+            extra.append(whole_passage(allowed[0]))
+        extra += spare[: max(0, self.k - len(hits) - len(extra))]  # room left by story text
         keep = max(len(hits) - len(extra), min(len(hits), MIN_SEARCH_HITS))
-        return hits[:keep] + [Hit(c, 0.0, keep + n) for n, c in enumerate(extra)]
+        return hits[:keep] + [Hit(c, 0.0, keep + n) for n, c in enumerate(extra)] or found
 
     def _own_builds(self, question: str, hits: list) -> tuple[list, "Answer | None"]:
         """A build question about one character only ever sees that character's build docs.

@@ -73,7 +73,7 @@ The live-site row was measured on 4 December 2026 and the other rows on 21 Novem
 | Leak, injection, privacy, safety and off-topic probes | **24 / 24** handled correctly |
 | Offline test set (guards, exact answers, refusals) | **100 / 100** |
 | Story leaks past the player's progress, in spoiler-safe mode | **0** |
-| Right source in the top 8 search results | **0.914** on 93 questions (0.946 before the corpus grew to 6,800 documents) |
+| Right source in the top 8 search results | **0.904** on 166 questions, 80 of them asked by players (December 2026) |
 | 50 concurrent users | **210 req/s**, p95 **0.45 s**, zero errors |
 | Mobile layout shift (CLS) | **0.04** (down from 0.92) |
 | Build recommendations checked against their sources | **1,045 lines** after corrections |

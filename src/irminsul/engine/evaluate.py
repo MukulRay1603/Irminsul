@@ -45,6 +45,10 @@ def engine_for(build: Path, index=None, llm=None, cfg: GuardConfig | None = None
         path = build / name
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
+    if cfg is None:  # what counts as released depends on the live version
+        game = (read("manifest.json") or {}).get("sources", {}).get("yatta", {})
+        live = version_from_manifest(game.get("game_version"))
+        cfg = GuardConfig(live, (live[0], live[1] + 1)) if live else GuardConfig()
     store = EntityStore.load(build)
     data = {"banners": read("banners.json"), "planner": read("planner.json")}
     return Engine(store, index, llm, cfg, **data)

@@ -479,6 +479,7 @@ def _pages_engine(*doc_ids):
     nick = {"Anastasya": "tsaritsa"}
     engine = Engine.__new__(Engine)
     engine.exclude_tiers = frozenset()
+    engine.k = 6
     engine.store = SimpleNamespace(
         find=lambda q: [
             m
@@ -525,3 +526,15 @@ def test_a_constellation_question_reads_the_constellations():
     engine = _pages_engine("team-builds/qiqi#1", "character/qiqi#constellations")
     (page,) = engine._named_pages("Is C6 Qiqi good?", [], None)
     assert page.chunk.doc_id == "character/qiqi#constellations"
+
+
+def test_story_text_makes_room_for_the_kit_in_gameplay_questions():
+    kit = ["character/anastasya#talent-passive-a", "character/anastasya#talent-passive-b"]
+    engine = _pages_engine("character/anastasya#lore-gnosis", "book/1070#x", *kit)
+    lore = [Hit(c, 0.5, n) for n, c in enumerate(engine.index.chunks[:2])]
+    team = engine._named_pages(
+        "tsaritsa team comp", lore + [Hit(engine.index.chunks[1], 0, 2)], None
+    )
+    assert set(kit) <= {h.chunk.doc_id for h in team}
+    story_ask = engine._named_pages("what is the best story about the tsaritsa", lore, None)
+    assert story_ask[0].chunk.doc_id == "character/anastasya#lore-gnosis"

@@ -127,3 +127,20 @@ def test_rebuild_embeds_only_the_chunks_it_has_not_seen():
     new = HybridIndex.rebuild(old, chunk_docs([RAIDEN, SPAM]), Counting())
     assert calls == [2, 1]  # 2 at build, then only the new chunk
     assert [c.doc_id for c in new.chunks] == ["raiden", "spam"] and new.vectors.shape[0] == 2
+
+
+def test_one_or_two_lost_questions_do_not_hold_a_build():
+    def lost(judged, still):
+        return setaside.too_many_lost({"judged": judged, "still_answered": still}, 0.90)
+
+    assert not lost(8, 0.875) and not lost(8, 0.75)
+    assert lost(8, 0.625) and lost(60, 0.85)
+    assert not lost(60, 0.95)
+
+
+def test_only_questions_the_site_would_search_are_judged(tmp_path, monkeypatch):
+    prev, build, index = setup(tmp_path, monkeypatch, [RAIDEN, PITY], **BOTH)
+    report, _ = setaside.gate(
+        build, prev, index, k=1, configs=BM25, today=TODAY, only={"q-pity": "banner pity"}
+    )
+    assert report["judged"] == 1 and report["still_answered"] == 1.0
