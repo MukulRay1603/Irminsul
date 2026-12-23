@@ -8,12 +8,21 @@
 #
 # A pass rate under 85% opens one issue (or comments on the open one): that's a code, model
 # or platform problem for HEX, never a request to edit content.
+# Player questions run on Monday and the rest on Thursday: the site takes 200 questions a day
+# from one visitor and banks about 62 AI answers, so one run can't hold them all.
 name: Weekly live eval
 
 on:
   schedule:
-    - cron: "23 4 * * 1" # Mondays 04:23 UTC: a quiet hour, after Sunday's daily checks
+    - cron: "23 4 * * 1" # Mondays 04:23 UTC, a quiet hour: player questions
+    - cron: "23 4 * * 4" # Thursdays: everything else
   workflow_dispatch:
+    inputs:
+      part:
+        description: "Which questions"
+        type: choice
+        options: [players, rest]
+        default: players
 
 permissions: {} # granted per job below
 
@@ -29,7 +38,7 @@ env:
 jobs:
   eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75 # the check stops asking after an hour and reports what it has
     permissions:
       contents: read
       issues: write # the failure issue
@@ -53,11 +62,12 @@ jobs:
       - name: Ask the live site every eval question
         env:
           IRMINSUL_DEMO_KEY: ${{ secrets.IRMINSUL_DEMO_KEY }}
+          PART: ${{ inputs.part || (github.event.schedule == '23 4 * * 4' && 'rest') || 'players' }}
         run: |
           if [ -z "$IRMINSUL_DEMO_KEY" ]; then
             echo "::notice::No IRMINSUL_DEMO_KEY secret: AI answers past the free allowance won't be scored"
           fi
-          uv run irminsul-canary --full --site "$SITE" --build live --out live-eval.json
+          uv run irminsul-canary --full --part "$PART" --site "$SITE" --build live --out live-eval.json
 
       - name: Summary
         if: always()
@@ -66,11 +76,11 @@ jobs:
           uv run python -c "
           import json
           r = json.load(open('live-eval.json'))
-          print(f\"### Live eval: {r['passed']}/{r['scored']} passed ({r['pass_rate']:.1%})\")
+          print(f\"### Live eval ({r['part']}): {r['passed']}/{r['scored']} passed ({r['pass_rate']:.1%})\")
           for name, g in r['groups'].items():
               print(f\"- {name}: {g['passed']}/{g['scored']}\")
           print()
-          print(f\"Asked {r['asked']}, not scored {r['not_scored']}, errors {r['errors']}.\")
+          print(f\"Asked {r['asked']}, not scored {r['not_scored']}, errors {r['errors']}, not asked {r['not_asked']}.\")
           for f in r['failures'][:30]:
               print(f\"- {f['id']}: {f.get('problems') or f.get('error') or f.get('route')}\")
           " >> "$GITHUB_STEP_SUMMARY"

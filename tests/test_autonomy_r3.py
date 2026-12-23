@@ -78,6 +78,71 @@ def test_full_run_waits_out_the_burst_limit_instead_of_erroring(monkeypatch):
     assert (report["passed"], report["errors"], len(calls)) == (1, 0, 2)
 
 
+def site_with(monkeypatch, items, respond, quota=None):
+    """The live site as a function: request number and question in, response out."""
+    monkeypatch.setattr(canary, "resolve", lambda _items, _build: (items, []))
+    calls = []
+
+    def handler(request):
+        if request.url.path == "/quota":
+            return httpx.Response(200, json=quota)
+        calls.append(json.loads(request.content)["question"])
+        return respond(len(calls), calls[-1])
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        canary.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    return calls
+
+
+def said(answer="yes", route="rag"):
+    return httpx.Response(200, json={"answer": answer, "route": route, "citations": []})
+
+
+def test_the_daily_question_limit_ends_the_run_with_a_report(monkeypatch):
+    items = [item(id=f"q{i}", question=f"q{i}", must_include=[["yes"]]) for i in range(5)]
+    over = {"detail": "You've reached today's question limit. Please come back tomorrow!"}
+    calls = site_with(
+        monkeypatch, items, lambda n, q: said() if n <= 2 else httpx.Response(429, json=over)
+    )
+    report = canary.full_check("https://site.test", None, pause_s=0, wait_s=99)
+    assert (report["passed"], report["not_asked"], report["errors"]) == (2, 3, 0)
+    assert len(calls) == 3 and "daily" in report["stopped"]
+
+
+def test_an_empty_ai_budget_is_waited_out(monkeypatch):
+    naps = []
+    monkeypatch.setattr(canary.time, "sleep", naps.append)
+    dry = {"pool": {"current": 0, "next_in_s": 100}}
+    site_with(
+        monkeypatch,
+        [item(id="a", question="qa", must_include=[["yes"]])],
+        lambda n, q: said("busy", "busy") if n == 1 else said(),
+        quota=dry,
+    )
+    report = canary.full_check("https://site.test", None, pause_s=0)
+    assert (report["passed"], report["not_scored"]) == (1, 0) and 102.0 in naps
+
+
+def test_a_run_out_of_time_reports_what_it_has(monkeypatch):
+    calls = site_with(
+        monkeypatch, [item(id="a", question="qa", must_include=[["yes"]])], lambda n, q: said()
+    )
+    report = canary.full_check("https://site.test", None, pause_s=0, max_run_s=0)
+    assert not calls and report["not_asked"] == 1 and report["stopped"] == "out of time"
+
+
+def test_player_questions_and_the_rest_are_separate_runs(monkeypatch):
+    yes = {"must_include": [["yes"]]}
+    items = [item(id="p", question="qp", origin="viewer:x", **yes)]
+    items.append(item(id="r", question="qr", **yes))
+    calls = site_with(monkeypatch, items, lambda n, q: said())
+    canary.full_check("https://site.test", None, pause_s=0, part="players")
+    canary.full_check("https://site.test", None, pause_s=0, part="rest")
+    assert calls == ["qp", "qr"]
+
+
 def test_a_run_of_busy_ai_answers_is_an_outage_not_a_pass(monkeypatch):
     items = [item(id="ok", question="q0", must_include=[["yes"]])]
     items += [item(id=f"b{i}", question=f"b{i}", must_include=[["yes"]]) for i in range(6)]

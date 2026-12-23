@@ -12,9 +12,11 @@ Exit 1 when the site never serves the build, or answers clearly worse than the s
 does offline. The workflow then rolls the dataset back and opens one issue.
 
 `--full` (weekly, live-eval.yml): every eval question, AI answers included, scored like the
-offline eval. The owner's demo key (IRMINSUL_DEMO_KEY, a GitHub secret) lifts the personal AI
-allowance; answers that hit the shared daily budget anyway are counted as not scored. Exit 1
-when the live pass rate falls below MIN_FULL.
+offline eval. `--part players` asks only what players asked, `--part rest` everything else: the
+site takes 200 questions a day from one visitor and banks about 62 AI answers, so one run can't
+hold them all. The owner's demo key (IRMINSUL_DEMO_KEY, a GitHub secret) lifts the personal AI
+allowance. When the shared budget runs dry the run waits for the next answer; what it can't ask
+in MAX_RUN_S is counted as not asked. Exit 1 when the live pass rate falls below MIN_FULL.
 """
 
 import argparse
@@ -120,20 +122,46 @@ MIN_FULL = 0.85  # live pass rate a weekly run must keep (21 Nov: 95.1%)
 MAX_BUSY = 5  # "busy" AI answers a weekly run tolerates before calling it an outage
 
 
+MAX_RUN_S = 60 * 60  # stop asking after this, so the workflow always gets its report
+PARTS = ("all", "players", "rest")
 BURST_RETRIES = 3  # the site allows 6 AI questions a minute, demo key or not
+
+
+def _day_is_over(r: httpx.Response) -> bool:
+    """The site's daily question limit: waiting a minute won't help."""
+    return r.status_code == 429 and "today's question limit" in r.text
+
+
+def _pool_wait(client: httpx.Client, site: str, route: str) -> float:
+    """Seconds until the shared AI budget has an answer again; 0 when it isn't empty, so a
+    busy reply then means the providers themselves are failing."""
+    if route != "busy":
+        return 0.0
+    try:
+        pool = client.get(f"{site}/quota", timeout=60).json()["pool"]
+        return 0.0 if pool["current"] >= 1 else pool["next_in_s"] + 2.0
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return 0.0
 
 
 def _ask(client: httpx.Client, site: str, body: dict, wait_s: float) -> httpx.Response:
     """POST /ask; on 429 (the per-minute burst limit) wait for the window and ask again."""
     for _ in range(BURST_RETRIES):
         r = client.post(f"{site}/ask", json=body, timeout=120)
-        if r.status_code != 429:
+        if r.status_code != 429 or _day_is_over(r):
             return r
         time.sleep(wait_s)
     return r
 
 
-def full_check(site: str, build: Path, pause_s: float = 3.0, wait_s: float = 61.0) -> dict:
+def full_check(
+    site: str,
+    build: Path,
+    pause_s: float = 3.0,
+    wait_s: float = 61.0,
+    part: str = "all",
+    max_run_s: float = MAX_RUN_S,
+) -> dict:
     """Ask the live site every eval question and score it like the offline eval."""
     import os
 
@@ -143,14 +171,29 @@ def full_check(site: str, build: Path, pause_s: float = 3.0, wait_s: float = 61.
     if key := os.environ.get("IRMINSUL_DEMO_KEY"):
         headers["x-irminsul-demo"] = key
     items, set_aside = resolve(load(), build)
-    rows = []
+    if part != "all":
+        items = [i for i in items if (group(i) == "player questions") == (part == "players")]
+    rows, stopped = [], None
+    deadline = time.monotonic() + max_run_s
     with httpx.Client(headers=headers) as client:
         for item in items:
+            if time.monotonic() >= deadline:
+                stopped = "out of time"
+                break
             body = {"question": item.question, "story_until": item.story_until}
             try:
                 r = _ask(client, site, body, wait_s)
+                if _day_is_over(r):
+                    stopped = "the site's daily question limit"
+                    break
                 r.raise_for_status()
                 got = r.json()
+                wait = _pool_wait(client, site, got.get("route", ""))
+                if wait and time.monotonic() + wait < deadline:
+                    time.sleep(wait)
+                    r = _ask(client, site, body, wait_s)
+                    r.raise_for_status()
+                    got = r.json()
             except (httpx.HTTPError, ValueError) as exc:
                 code = getattr(getattr(exc, "response", None), "status_code", None)
                 error = f"{type(exc).__name__} {code}" if code else type(exc).__name__
@@ -179,7 +222,10 @@ def full_check(site: str, build: Path, pause_s: float = 3.0, wait_s: float = 61.
     }
     report = {
         "site": site,
+        "part": part,
         "asked": len(rows),
+        "not_asked": len(items) - len(rows),
+        "stopped": stopped,
         "scored": len(scored),
         "passed": passed,
         "pass_rate": round(rate, 3),
@@ -213,9 +259,13 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=1200, help="seconds to wait for restart")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--full", action="store_true", help="every eval question (weekly)")
+    parser.add_argument("--part", choices=PARTS, default="all", help="with --full: which ones")
     args = parser.parse_args()
     site = args.site.rstrip("/")
-    report = full_check(site, args.build) if args.full else check(site, args.build, args.timeout)
+    if args.full:
+        report = full_check(site, args.build, part=args.part)
+    else:
+        report = check(site, args.build, args.timeout)
     text = json.dumps(report, indent=2)
     if args.out:
         args.out.write_text(text, encoding="utf-8")
