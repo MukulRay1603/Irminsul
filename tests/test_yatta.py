@@ -54,6 +54,7 @@ def test_docs_have_stable_ids_and_provenance(avatar_curve, weapon_curve):
     ids = [d.doc_id for d in docs]
     assert len(ids) == len(set(ids))
     assert ids[0] == "character/raiden-shogun#overview"
+    assert "Elemental Burst: Secret Art: Musou Shinsetsu (90 Energy)" in docs[0].text
     assert all(d.source.url.startswith("https://gi.yatta.moe/") for d in docs)
     # Same input -> same ids and hashes, so re-ingesting never duplicates.
     again = character_docs(c)

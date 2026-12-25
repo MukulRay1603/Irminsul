@@ -203,7 +203,7 @@ def test_search_hides_chunks_revealed_after_the_story_point():
     report: dict = {}
     hits = index.search("raiden electro", k=5, max_revealed="1.6", report=report)
     assert {h.chunk.doc_id for h in hits} == {"early-lore", "pity"}
-    assert report == {"hidden": 1}
+    assert report == {"hidden": 1, "best_hidden": True}
     assert {h.chunk.doc_id for h in index.search("raiden", k=5, max_revealed="2.1")} >= {
         "raiden-lore"
     }
@@ -303,6 +303,29 @@ def test_rag_filters_before_the_llm_and_reports_hidden_passages():
     assert answer.trace["spoiler_filter"]["hidden"] == 3
     unfiltered = engine(llm, StoryIndex()).ask("Tell me the story of the Electro Archon")
     assert len(unfiltered.citations) >= 1 and "spoiler_filter" not in unfiltered.trace
+
+
+def test_nothing_left_because_the_best_match_was_hidden_says_so():
+    class Hidden(StoryIndex):
+        best = True
+
+        def search(self, question, **kw):
+            hits = super().search(question, **kw)
+            if "report" in kw:
+                kw["report"]["best_hidden"] = self.best
+            return hits
+
+    gives_up = "I don't have verified information on that yet."
+    q = "Who was the Electro Archon's twin sister?"
+    a = engine(FakeLLM(text=gives_up), Hidden()).ask(q, story_until="liyue")
+    assert a.route == "spoiler" and "past your story point" in a.text
+    assert "Liyue" in a.text and not a.citations
+    # Something later was filtered, but it wasn't what the question was about: no claim made
+    unrelated = Hidden()
+    unrelated.best = False
+    assert engine(FakeLLM(text=gives_up), unrelated).ask(q, story_until="liyue").route == (
+        "rag_empty"
+    )
 
 
 def test_cache_never_crosses_story_points():

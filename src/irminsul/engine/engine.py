@@ -98,6 +98,12 @@ BUILD_DOCS = ("team-builds/", "auto-builds/")
 
 
 _WISH_SLANG = re.compile(r"\b50\s*/\s*50\b|\bpity\b", re.I)
+REGIONS = {"mondstadt", "liyue", "inazuma", "sumeru", "fontaine", "natlan", "snezhnaya", "nod-krai"}
+_GO_THERE = re.compile(
+    r"\b(?:go(?:ing)?|get(?:ting)?|travel|reach|enter|unlock\w*|access|start|visit)\b"
+    r"(?:\s+(?:to|into|in|the))*\s+(?P<place>[a-z][a-z-]+)",
+    re.I,
+)
 _CONSTELLATION = re.compile(r"\bc[1-6]\b|\bconstellations?\b", re.I)
 
 
@@ -609,6 +615,9 @@ class Engine:
         # "50/50" only ever means the wish rule, but many kits have a 50% chance of something
         if _WISH_SLANG.search(question):
             missing.append("Character Event Wish, promotional 5-star, guaranteed")
+        # Story pages are full of a region's name; the page on getting in talks of these
+        if any(m["place"].casefold() in REGIONS for m in _GO_THERE.finditer(question)):
+            missing.append("Archon Quest needs Adventure Rank or above and completion of")
         return f"{question} ({', '.join(missing)})" if missing else question
 
     def _named_pages(self, question: str, hits: list, point: "story.StoryPoint | None") -> list:
@@ -649,11 +658,14 @@ class Engine:
                 and by_doc[d].tier not in self.exclude_tiers
                 and not story.hides(point, getattr(by_doc[d], "revealed_in", None))
             ]
-            if not allowed or have & {c.doc_id for c in allowed}:
-                continue
-            # With no guide, the passive about the party and reactions says most about teams
+            # With no guide, the passive about the party and reactions says most about teams:
+            # finding another one (a bonus while exploring, say) doesn't make up for it
             if not builds:
                 allowed.sort(key=lambda c: -_about_teams(c.text))
+            wanted = allowed if builds else allowed[:1]
+            if not allowed or have & {c.doc_id for c in wanted}:
+                continue
+            if not builds:
                 spare += allowed[1:4]
             extra.append(whole_passage(allowed[0]))
         extra += spare[: max(0, self.k - len(hits) - len(extra))]  # room left by story text
@@ -797,7 +809,8 @@ class Engine:
         llm = self.llm if allow_llm else None
         if llm is None:
             return Answer(NO_SOURCES_REPLY, "no_llm", citations, trace)
-        return _Prepared(messages, citations, trace, llm, texts, lang, question)
+        hidden_label = point.label if point and report.get("best_hidden") else None
+        return _Prepared(messages, citations, trace, llm, texts, lang, question, hidden_label)
 
     def _named(self, text: str) -> list[tuple[str, str | None]]:
         return [(m.entity.name, getattr(m.entity, "element", None)) for m in self.store.find(text)]
@@ -854,6 +867,9 @@ class Engine:
             trace = {**prepared.trace, "removed": removed, "output_guard": ["unverified"]}
             if quoted := self._from_the_pages(prepared):
                 return Answer(quoted[0], "rag", quoted[1], {**trace, "quoted": True})
+            if prepared.hidden_label:
+                reply = STORY_HIDDEN_REPLY.format(label=prepared.hidden_label)
+                return Answer(reply, "spoiler", trace=trace)
             return Answer(NO_SOURCES_REPLY, "rag_empty", trace=trace)
         used = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
         cited = [c for c in prepared.citations if c.n in used]
@@ -888,6 +904,8 @@ class _Prepared:
     sources: dict[int, str]  # citation number -> the source text the model was given
     lang: str | None = None  # the language the answer was written in, if not English
     question: str = ""
+    # Set when the best match for the question was hidden by the player's story point
+    hidden_label: str | None = None
 
 
 def _cache_key(question: str, point: story.StoryPoint | None) -> str:

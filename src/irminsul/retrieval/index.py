@@ -215,7 +215,8 @@ class HybridIndex:
 
         `max_revealed` (story-safe mode) also drops every chunk revealed in a later game
         version, before re-ranking, so neither the re-ranker nor the LLM ever sees it.
-        `report`, if given, receives {"hidden": <candidates dropped by that filter>}.
+        `report`, if given, receives {"hidden": <candidates dropped by that filter>} and
+        "best_hidden": whether the best match of all was one of them.
         """
         n = max(candidates, k)
         # Dig deeper so filtering still leaves n; a story filter can hide a lot of lore.
@@ -236,6 +237,8 @@ class HybridIndex:
             visible = [i for i in allowed if not later(self.chunks[i].revealed_in, max_revealed)]
             if report is not None:
                 report["hidden"] = len(allowed) - len(visible)
+                best = max(allowed, key=fused.get, default=None)
+                report["best_hidden"] = best is not None and best not in set(visible)
             allowed = visible
         order = sorted(allowed, key=fused.get, reverse=True)[:n]
         if rerank and order:

@@ -510,6 +510,11 @@ def test_search_is_asked_with_the_names_the_pages_use():
     assert engine.with_full_names("Best team for Tsaritsa?").endswith("(Anastasya)")
     assert engine.with_full_names("Best team for Qiqi?") == "Best team for Qiqi?"
     assert "guaranteed" in engine.with_full_names("I lost the 50/50")
+    # Getting into a region is about Adventure Rank, not about its story
+    assert "Adventure Rank" in engine.with_full_names("can a new player go to Snezhnaya?")
+    assert "Adventure Rank" in engine.with_full_names("how do I unlock natlan")
+    for other in ("best Snezhnaya characters?", "how do I get to the domain"):
+        assert engine.with_full_names(other) == other
 
 
 def test_every_named_character_gets_a_page():
@@ -520,6 +525,15 @@ def test_every_named_character_gets_a_page():
     docs = [h.chunk.doc_id for h in got]
     # Qiqi's page was found by search; Mitya has no guide yet, so his kit speaks for him
     assert docs[-2:] == ["team-builds/diona#1", passive] and len(got) == 8
+
+
+def test_any_passive_found_does_not_stand_in_for_the_one_about_teams():
+    explores, teams = (f"character/mitya#talent-passive-{n}" for n in ("a", "b"))
+    engine = _pages_engine("team-builds/qiqi#1", explores, teams)
+    by_id = {c.doc_id: c for c in engine.index.chunks}
+    by_id[teams].text = "When party members trigger a reaction, the party gains a bonus."
+    got = engine._named_pages("Best team for Mitya?", [Hit(by_id[explores], 0.5, 0)], None)
+    assert teams in [h.chunk.doc_id for h in got]
 
 
 def test_a_constellation_question_reads_the_constellations():

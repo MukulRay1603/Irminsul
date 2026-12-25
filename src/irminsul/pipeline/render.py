@@ -7,6 +7,7 @@ from irminsul.schema import (
     Release,
     ReleaseStatus,
     SourceRef,
+    Talent,
     Weapon,
     slugify,
 )
@@ -26,6 +27,15 @@ def _pct(value: float | None, stat: str | None) -> str:
     if stat == "Elemental Mastery":
         return f"{value:.0f}"
     return f"{value * 100:.1f}%"
+
+
+def _energy_cost(talent: Talent) -> str:
+    """The cost after a Burst's name: why one character needs more Energy Recharge than another
+    is usually the cost, which was only in the Burst's own table."""
+    if talent.kind != "burst":
+        return ""
+    row = next((r for r in talent.scaling if r.label == "Energy Cost"), None)
+    return f" ({cost} Energy)" if row and (cost := row.by_level.get(1)) else ""
 
 
 def character_docs(c: Character) -> list[Doc]:
@@ -59,7 +69,9 @@ def character_docs(c: Character) -> list[Doc]:
     if c.talents:
         lines.append(
             "Talents: "
-            + "; ".join(f"{TALENT_TITLES.get(t.kind, t.kind)}: {t.name}" for t in c.talents)
+            + "; ".join(
+                f"{TALENT_TITLES.get(t.kind, t.kind)}: {t.name}{_energy_cost(t)}" for t in c.talents
+            )
             + "."
         )
     docs = [
