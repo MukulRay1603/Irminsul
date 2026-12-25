@@ -64,7 +64,7 @@ flowchart LR
 
 ## Measured, not claimed
 
-Each row says when it was measured. Rows without a date are from November 2026 and have not been measured again since.
+Each row says when it was measured. Rows without a date are from November 2026 or earlier and have not been measured again since.
 
 | | |
 |---|---|
