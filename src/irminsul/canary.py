@@ -207,7 +207,8 @@ def full_check(
                 cited = {c.get("doc_id") for c in got.get("citations", [])}
                 ok, problems = score(item, got.get("answer", ""), route, cited)
                 row = {"id": item.id, "status": "pass" if ok else "fail", "route": route}
-                rows.append(row | ({} if ok else {"problems": problems}))
+                said = {"problems": problems, "answer": got.get("answer", "")[:700]}
+                rows.append(row | ({} if ok else said))
             time.sleep(pause_s)
     scored = [r for r in rows if r["status"] in ("pass", "fail")]
     passed = sum(r["status"] == "pass" for r in scored)

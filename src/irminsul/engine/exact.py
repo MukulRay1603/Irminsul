@@ -577,10 +577,11 @@ def guarantee_answer(question: str, matches: list[Match]) -> Answer | None:
     return Answer("\n".join(lines), "exact", [_RATES_CITE], trace)
 
 
-def _banner_line(b: dict) -> str:
-    who = ", ".join(b["five_stars"]) or b["name"]
+def _banner_line(b: dict, source: int = 1) -> str:
+    who = ", ".join(b["five_stars"])
     four = f" (4-stars: {', '.join(b['four_stars'])})" if b["four_stars"] else ""
-    return f"- **{who}** on {b['name']}, until {_long_date(b['end'])}{four} [1]"
+    who = f"**{who}** on {b['name']}" if who else f"**{b['name']}**"
+    return f"- {who}, until {_long_date(b['end'])}{four} [{source}]"
 
 
 _FUTURE_WISH = re.compile(
@@ -607,6 +608,152 @@ def unannounced_wishes(feed: dict | None, question: str) -> Answer | None:
         "is out."
     )
     return Answer(text, "exact", [], {"intent": "banners", "unannounced": version})
+
+
+# "genshin 7.3 phase 2", "who is on the 7.3 second half banners": nothing else in the question
+_WISH_WORDS = {"phase", "half", "banner", "banners", "wish", "wishes", "rerun", "reruns"}
+_WISH_FILLER = set(
+    [
+        "genshin",
+        "impact",
+        "version",
+        "v",
+        "patch",
+        "update",
+        "event",
+        "character",
+        "characters",
+        "release",
+        "date",
+        "start",
+        "who",
+        "whos",
+        "what",
+        "whats",
+        "when",
+        "which",
+        "is",
+        "are",
+        "does",
+        "do",
+        "in",
+        "on",
+        "the",
+        "of",
+        "for",
+        "and",
+        "s",
+        "will",
+        "be",
+        "come",
+        "out",
+        "schedule",
+        "list",
+        "first",
+        "1st",
+        "second",
+        "2nd",
+        "1",
+        "2",
+    ]
+)
+_A_VERSION = re.compile(r"v?(\d\.\d)")
+
+
+def _wishes_asked(question: str) -> tuple[str, int] | None:
+    """(version, phase or 0) when a question names a version's wishes and nothing else."""
+    words = re.sub(r"[^\w\s.]|\.(?!\d)", " ", question.casefold()).split()
+    versions = [m.group(1) for w in words if (m := _A_VERSION.fullmatch(w))]
+    rest = [w for w in words if not _A_VERSION.fullmatch(w)]
+    if len(versions) != 1 or not _WISH_WORDS & set(rest):
+        return None
+    if not set(rest) <= _WISH_WORDS | _WISH_FILLER:
+        return None
+    first, second = {"first", "1st", "1"} & set(rest), {"second", "2nd", "2"} & set(rest)
+    return versions[0], 0 if bool(first) == bool(second) else 1 if first else 2
+
+
+def version_wishes(feed: dict | None, question: str, today: date | None = None) -> Answer | None:
+    """The wishes of the version, and phase, a question names, from the official notices."""
+    asked = _wishes_asked(question)
+    if not asked or not feed:
+        return None
+    version, phase = asked
+    mine = [b for b in feed.get("banners", []) if b["version"] == version and b["start"]]
+    if not mine:
+        return unannounced_wishes(feed, f"{version} wishes")
+    shown = [b for b in mine if not phase or b.get("phase") == phase]
+    lines = []
+    if not shown:
+        lines += [
+            f"**HoYoverse hasn't announced the Version {version} Phase {phase} wishes yet.** "
+            "I only share official notices, never leaks or predictions.",
+            "",
+        ]
+        shown = mine
+    shown.sort(key=lambda b: (b["start"], b["kind"] != "character"))
+    day = (today or datetime.now(UTC).date()).isoformat()
+    sources = list(dict.fromkeys(b["source"] for b in shown))  # each phase has its own notice
+    for n in sorted({b.get("phase") or 0 for b in shown}):
+        part = [b for b in shown if (b.get("phase") or 0) == n]
+        start, end = min(b["start"] for b in part), max(b["end"] for b in part)
+        when = "ended" if end < day else "on now" if start <= day else "coming up"
+        name = f"Version {version}" + (f" Phase {n}" if n else "")
+        lines.append(f"**{name} wishes ({when}), {_long_date(start)} to {_long_date(end)}:**")
+        lines += [_banner_line(b, sources.index(b["source"]) + 1) for b in part]
+        lines.append("")
+    cites = [
+        Citation(n, f"Version {version} Event Wishes Notice", url, Tier.OFFICIAL)
+        for n, url in enumerate(sources, 1)
+    ]
+    trace = {"intent": "banners", "version": version, "phase": phase}
+    return Answer("\n".join(lines).strip(), "exact", cites, trace)
+
+
+_RERUN_ASK = re.compile(
+    r"\bwhen (?:will|is|are|does|do|can)\b[^.?!]*"
+    r"(?:\bre-?run\w*|\b(?:come|coming|be) back|\breturning)"
+    r"\W*(?:$|[.?!])",
+    re.I,
+)
+_RERUN_SHORT = re.compile(r"\bre-?runs?(?: date| when| banner)?\W*$", re.I)  # "raiden rerun"
+_RERUN_PAST = re.compile(r"\b(?:last|previous|first|many|had|has|was|were|explain|mean\w*)\b", re.I)
+
+
+def rerun_answer(
+    store: EntityStore, feed: dict | None, question: str, today: date | None = None
+) -> Answer | None:
+    """'When will X rerun?': only what HoYoverse's wish notices say, never a prediction."""
+    short = _RERUN_SHORT.search(question) and len(question.split()) <= 5
+    if not feed or not feed.get("banners") or not (short or _RERUN_ASK.search(question)):
+        return None
+    if _RERUN_PAST.search(question):
+        return None
+    named = [m for m in store.find(question) if m.kind != "artifact"]
+    if len(named) != 1 or not released(named[0]) or _OPINION.search(question):
+        return None
+    name = named[0].entity.name
+    today = today or datetime.now(UTC).date()
+    now, later = banners.active(feed, today), banners.upcoming(feed, today)
+    if any(not b["five_stars"] for b in now + later):
+        return None  # a wish whose line-up we couldn't read: "not on any" could be wrong
+    on = [b for b in now + later if name in b["five_stars"] + b["four_stars"]]
+    if on:
+        b = on[0]
+        when = "is on the wish banners now" if b in now else f"is back on {_long_date(b['start'])}"
+        lines = [f"**{name} {when}.**", "", _banner_line(b)]
+    else:
+        b = max(feed["banners"], key=lambda b: b["start"])
+        lines = [
+            f"**HoYoverse hasn't announced a rerun for {name} yet.** {name} isn't on any wish "
+            f"that's on now or announced, up to the Version {b['version']} notice. [1]",
+            "",
+            "I only share official notices, never leaks or predictions.",
+        ]
+    title = f"Version {b['version']} Event Wishes Notice"
+    cite = Citation(1, title, b["source"], Tier.OFFICIAL)
+    trace = {"intent": "banners", "rerun": named[0].entity.id}
+    return Answer("\n".join(lines), "exact", [cite], trace)
 
 
 def banner_answer(feed: dict | None, question: str, today: date | None = None) -> Answer | None:
@@ -759,10 +906,14 @@ def answer_exact(
     wish_banners: dict | None = None,
     hidden: Callable[[Match], bool] | None = None,
 ) -> Answer | None:
+    if named := version_wishes(wish_banners, question):
+        return named
     if on_now := banner_answer(wish_banners, question):
         return on_now
     if not_yet := unannounced_wishes(wish_banners, question):
         return not_yet
+    if rerun := rerun_answer(store, wish_banners, question):
+        return rerun
     matches = store.find(question)
     if sure := guarantee_answer(question, matches):
         return sure

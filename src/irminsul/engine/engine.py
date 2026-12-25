@@ -26,9 +26,11 @@ from irminsul.engine import calc, grounding, guards, language, pulls
 from irminsul.engine.cards import pct
 from irminsul.engine.entities import EntityStore, Match
 from irminsul.engine.exact import answer_exact
+from irminsul.engine.focus import best_line, focus
 from irminsul.engine.followups import follow_ups
 from irminsul.engine.llm import AllProvidersBusy, ChatModel, Completion
 from irminsul.engine.types import Answer, Citation
+from irminsul.evals import plain
 from irminsul.retrieval.index import Hit, whole_passage
 from irminsul.schema import ReleaseStatus
 
@@ -40,7 +42,10 @@ Rules:
   two characters fits a team), explain what the sources say about each option and how it
   relates to the question, and say plainly what the sources don't state. If the sources are
   about something else entirely, reply with exactly: I don't have verified information on
-  that yet. If they cover even part of the question, answer that part.
+  that yet. If they cover even part of the question, answer that part: when a source is about
+  a character, weapon or set the question names, never use that reply.
+- When the player lists options ("X or Y?", a roster), name every option and say what its own
+  source says that bears on the choice: its element, its reactions, its teams, its role.
 - A quest's objectives answer how to start or do it: give them in order, starting with the
   first, and say if the source doesn't state an unlock requirement.
 - Use nothing from memory, even if you are sure of it: every sentence is checked against its
@@ -93,7 +98,24 @@ BUILD_DOCS = ("team-builds/", "auto-builds/")
 
 
 _WISH_SLANG = re.compile(r"\b50\s*/\s*50\b|\bpity\b", re.I)
+REGIONS = {"mondstadt", "liyue", "inazuma", "sumeru", "fontaine", "natlan", "snezhnaya", "nod-krai"}
+_GO_THERE = re.compile(
+    r"\b(?:go(?:ing)?|get(?:ting)?|travel|reach|enter|unlock\w*|access|start|visit)\b"
+    r"(?:\s+(?:to|into|in|the))*\s+(?P<place>[a-z][a-z-]+)",
+    re.I,
+)
+# The newer reactions and the ordinary one each comes from, which says what elements it takes
+BASE_REACTIONS = {
+    "stellar-conduct": "superconduct",
+    "stellar swirl": "swirl",
+    "lunar-charged": "electro-charged",
+    "lunar-bloom": "bloom",
+    "lunar-crystallize": "crystallize",
+}
+_REACTION_PAGE = "kqm/combat-mechanics/elemental-effects/transformative-reactions#"
 _CONSTELLATION = re.compile(r"\bc[1-6]\b|\bconstellations?\b", re.I)
+_LABEL_NAME = re.compile(r"\bc[1-6]\s+(?P<name>[a-z][\w'-]+)", re.I)
+_NAME_LABEL = re.compile(r"\b(?P<name>[a-z][\w'-]+)\s+c[1-6]\b", re.I)
 
 
 _STORY_DOC = re.compile(r"#lore-|^book/|^quest/")
@@ -165,7 +187,7 @@ _ALT_CITATION = re.compile(r"【\s*(\d+)[^】]*】")
 
 
 def normalise_citations(text: str) -> str:
-    return _ALT_CITATION.sub(r"[\1]", text)
+    return _ALT_CITATION.sub(r"[\1]", plain(text))
 
 
 def official_profile(match: Match) -> tuple[str, str, str] | None:
@@ -184,7 +206,9 @@ def official_profile(match: Match) -> tuple[str, str, str] | None:
                 f"Level {s.level} base stats: HP {s.hp:.0f}, ATK {s.atk:.0f}, DEF {s.defense:.0f}; "
                 f"ascension stat {s.bonus_stat} {pct(s.bonus_value, s.bonus_stat)}"
             )
-        talents = ", ".join(f"{t.kind.replace('_', ' ')}: {t.name}" for t in e.talents[:3])
+        talents = ", ".join(
+            f"{t.kind.replace('_', ' ')}: {t.name}{t.energy_note}" for t in e.talents[:3]
+        )
         if talents:
             parts.append(f"Talents: {talents}")
         return f"Official profile: {e.name}", ". ".join(parts) + ".", f"{e.id}#overview"
@@ -604,6 +628,9 @@ class Engine:
         # "50/50" only ever means the wish rule, but many kits have a 50% chance of something
         if _WISH_SLANG.search(question):
             missing.append("Character Event Wish, promotional 5-star, guaranteed")
+        # Story pages are full of a region's name; the page on getting in talks of these
+        if any(m["place"].casefold() in REGIONS for m in _GO_THERE.finditer(question)):
+            missing.append("Archon Quest needs Adventure Rank or above and completion of")
         return f"{question} ({', '.join(missing)})" if missing else question
 
     def _named_pages(self, question: str, hits: list, point: "story.StoryPoint | None") -> list:
@@ -620,7 +647,19 @@ class Engine:
             by_doc.setdefault(c.doc_id, c)
         have = {h.chunk.doc_id for h in hits}
         extra, spare = [], []
-        for match in self.store.find(question):
+        matches = self.store.find(question)
+        # "I have C1 X: Y or Z?": the label is about X, and Y and Z need their team pages. When
+        # it's beside no name ("the same at C6?") it's about them all
+        owned = {
+            m["name"].casefold() for p in (_LABEL_NAME, _NAME_LABEL) for m in p.finditer(question)
+        }
+        labelled = {
+            m.entity.id
+            for m in matches
+            if m.kind == "character"
+            and any(x.entity.id == m.entity.id for name in owned for x in self.store.find(name))
+        }
+        for match in matches:
             if match.kind != "character" or len(extra) >= MAX_NAMED_PAGES:
                 continue
             slug = match.entity.id.split("/", 1)[1]
@@ -632,7 +671,8 @@ class Engine:
                 and set(d.split("/", 1)[1].split("#")[0].split("-")) <= words
             ]
             constellations = f"character/{slug}#constellations"
-            if _CONSTELLATION.search(question) and constellations in by_doc:
+            about_it = not labelled or match.entity.id in labelled
+            if about_it and _CONSTELLATION.search(question) and constellations in by_doc:
                 builds = [constellations]  # "C6 Qiqi or C6 Diona?" is about these
             pages = builds or [
                 d for d in by_doc if d.startswith(f"character/{slug}#talent-passive")
@@ -644,16 +684,41 @@ class Engine:
                 and by_doc[d].tier not in self.exclude_tiers
                 and not story.hides(point, getattr(by_doc[d], "revealed_in", None))
             ]
-            if not allowed or have & {c.doc_id for c in allowed}:
-                continue
-            # With no guide, the passive about the party and reactions says most about teams
+            # With no guide, the passive about the party and reactions says most about teams:
+            # finding another one (a bonus while exploring, say) doesn't make up for it
             if not builds:
                 allowed.sort(key=lambda c: -_about_teams(c.text))
+            wanted = allowed if builds else allowed[:1]
+            if not allowed or have & {c.doc_id for c in wanted}:
+                continue
+            if not builds:
                 spare += allowed[1:4]
             extra.append(whole_passage(allowed[0]))
         extra += spare[: max(0, self.k - len(hits) - len(extra))]  # room left by story text
         keep = max(len(hits) - len(extra), min(len(hits), MIN_SEARCH_HITS))
         return hits[:keep] + [Hit(c, 0.0, keep + n) for n, c in enumerate(extra)] or found
+
+    def _base_reactions(self, question: str, hits: list) -> list:
+        """Kit text says what a Stellar or Lunar reaction adds, never which elements make it:
+        that's on the page of the ordinary reaction. It takes the lowest hits' places."""
+        asked = plain(question).casefold().replace("-", " ")
+        wanted = {
+            _REACTION_PAGE + base
+            for name, base in BASE_REACTIONS.items()
+            if name.replace("-", " ") in asked
+        } - {h.chunk.doc_id for h in hits}
+        if not wanted or any(m.kind == "character" for m in self.store.find(question)):
+            return hits
+        pages: dict[str, object] = {}
+        for c in getattr(self.index, "chunks", []):
+            if (
+                c.doc_id in wanted
+                and c.release_status == "released"
+                and c.tier not in self.exclude_tiers
+            ):
+                pages.setdefault(c.doc_id, c)
+        keep = max(len(hits) - len(pages), min(len(hits), MIN_SEARCH_HITS))
+        return hits[:keep] + [Hit(c, 0.0, keep + n) for n, c in enumerate(pages.values())]
 
     def _own_builds(self, question: str, hits: list) -> tuple[list, "Answer | None"]:
         """A build question about one character only ever sees that character's build docs.
@@ -725,7 +790,7 @@ class Engine:
         hits, no_build = self._own_builds(question, hits)
         if no_build is not None:
             return no_build
-        hits = self._named_pages(question, hits, point)
+        hits = self._base_reactions(question, self._named_pages(question, hits, point))
         trace = {
             "retrieval": [
                 {"doc_id": h.chunk.doc_id, "score": round(h.score, 3), "tier": h.chunk.tier}
@@ -757,7 +822,7 @@ class Engine:
             for n, h in enumerate(hits, 1)
         ]
         texts = {
-            c.n: f"{c.title}\n" + " ".join(h.chunk.text.split()[:SOURCE_WORDS])
+            c.n: f"{c.title}\n" + focus(h.chunk.text, question, SOURCE_WORDS)
             for c, h in zip(citations, hits, strict=True)
         }
         # The basic facts of every character, weapon or set the question names, so the model
@@ -769,6 +834,8 @@ class Engine:
             if profile is None:
                 continue
             title, text, doc_id = profile
+            if nickname := self.store.nickname(question, match):
+                text += f" Players also say {nickname} for {match.entity.name}: it's the same one."
             e = match.entity
             n = len(citations) + 1
             citations.append(Citation(n, title, e.source.url, e.source.tier, doc_id))
@@ -792,10 +859,48 @@ class Engine:
         llm = self.llm if allow_llm else None
         if llm is None:
             return Answer(NO_SOURCES_REPLY, "no_llm", citations, trace)
-        return _Prepared(messages, citations, trace, llm, texts, lang)
+        hidden_label = point.label if point and report.get("best_hidden") else None
+        return _Prepared(messages, citations, trace, llm, texts, lang, question, hidden_label)
 
     def _named(self, text: str) -> list[tuple[str, str | None]]:
         return [(m.entity.name, getattr(m.entity, "element", None)) for m in self.store.find(text)]
+
+    def _from_the_pages(self, prepared: "_Prepared") -> tuple[str, list[Citation]] | None:
+        """What the sources say about each character, weapon or set the question names, quoted.
+
+        For when the model gives up, or nothing it wrote holds up, with their pages in hand:
+        a player asking about someone gets what is known, and is told what isn't."""
+        if prepared.lang:
+            return None
+        lines, cited = [], []
+        for match in self.store.find(prepared.question)[:MAX_NAMED_PAGES]:
+            slug = match.entity.id.split("/", 1)[1]
+            mine = [
+                c
+                for c in prepared.citations
+                if c.doc_id.split("#")[0].split("/", 1)[-1] in (slug, f"characters/{slug}")
+            ]
+            if not mine:
+                continue
+            # Its guide first, then the kit part that says most about teams; the bare profile
+            # only when there's nothing else
+            best = min(
+                mine,
+                key=lambda c: (
+                    not c.doc_id.startswith(BUILD_DOCS),
+                    c.doc_id.endswith("#overview"),
+                    -_about_teams(prepared.sources[c.n]),
+                    c.n,
+                ),
+            )
+            body = prepared.sources[best.n].partition("\n")[2]
+            said = _first(best_line(body, prepared.question))
+            lines.append(f"- **{match.entity.name}:** {said} [{best.n}]")
+            cited.append(best)
+        if not lines:
+            return None
+        head = "**My sources don't answer this directly.** Here's what they do say:"
+        return f"{head}\n\n" + "\n".join(lines), cited
 
     def _finish_rag(self, prepared: "_Prepared", completion: Completion) -> Answer:
         text = normalise_citations(completion.text)
@@ -803,13 +908,19 @@ class Engine:
         text, output_flags = guards.check_output(text, [c.url for c in prepared.citations])
         # Every sentence against its source: what fails is removed, not just marked
         named = None if prepared.lang else self._named
-        report = grounding.check(text, prepared.sources, named)
+        text = grounding.recite(text, prepared.sources, named, prepared.question)
+        report = grounding.check(text, prepared.sources, named, prepared.question)
         text, removed = grounding.enforce(text, report, strict=not prepared.lang)
         if removed:
             output_flags = [*output_flags, "unverified"]
-            report = grounding.check(text, prepared.sources, named)
+            report = grounding.check(text, prepared.sources, named, prepared.question)
         if not text or _NOTHING_VERIFIED.match(text):
             trace = {**prepared.trace, "removed": removed, "output_guard": ["unverified"]}
+            if quoted := self._from_the_pages(prepared):
+                return Answer(quoted[0], "rag", quoted[1], {**trace, "quoted": True})
+            if prepared.hidden_label:
+                reply = STORY_HIDDEN_REPLY.format(label=prepared.hidden_label)
+                return Answer(reply, "spoiler", trace=trace)
             return Answer(NO_SOURCES_REPLY, "rag_empty", trace=trace)
         used = {int(n) for n in re.findall(r"\[(\d+)\]", text)}
         cited = [c for c in prepared.citations if c.n in used]
@@ -843,6 +954,9 @@ class _Prepared:
     llm: ChatModel
     sources: dict[int, str]  # citation number -> the source text the model was given
     lang: str | None = None  # the language the answer was written in, if not English
+    question: str = ""
+    # Set when the best match for the question was hidden by the player's story point
+    hidden_label: str | None = None
 
 
 def _cache_key(question: str, point: story.StoryPoint | None) -> str:

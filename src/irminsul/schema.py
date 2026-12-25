@@ -55,6 +55,15 @@ class Talent(BaseModel):
     scaling: list[ScalingRow] = Field(default_factory=list)
     icon: str | None = None  # official asset name, e.g. "Skill_S_Furina_01" (never the image)
 
+    @property
+    def energy_note(self) -> str:
+        """ " (80 Energy)" for a Burst: why one character needs more Energy Recharge than
+        another is usually the cost, which is otherwise only in the Burst's own table."""
+        if self.kind != "burst":
+            return ""
+        row = next((r for r in self.scaling if r.label == "Energy Cost"), None)
+        return f" ({cost} Energy)" if row and (cost := row.by_level.get(1)) else ""
+
 
 class Constellation(BaseModel):
     level: int  # 1..6

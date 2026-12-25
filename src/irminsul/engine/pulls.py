@@ -228,6 +228,8 @@ _WISHES = re.compile(_NUM + r"\s*(?:wish(?:es)?|pulls?|rolls?)\b", re.I)
 _PITY = re.compile(r"\b(?:" + _NUM + r"\s*pity|pity\s*(?:is|at|of|=|:)?\s*" + _NUM + r")", re.I)
 _GUARANTEED = re.compile(r"\bguarantee[d]?\b|\blost (?:my|the|a) (?:50|fifty)", re.I)
 _NOT_GUARANTEED = re.compile(r"\b(?:not|no|isn'?t|without)\s+(?:a\s+)?guarantee", re.I)
+_ASKS_GUARANTEE = re.compile(r"\b(?:for|to|until|till|get|reach)\s+(?:a |the )?guarantee", re.I)
+_NO_FEATURED = re.compile(r"\b(?:standard|permanent|wanderlust|chronicled|lightrace)\b", re.I)
 _COPIES = re.compile(r"\bc([1-6])\b", re.I)
 _REFINE = re.compile(r"\br([2-5])\b", re.I)
 _WEAPON_ASK = re.compile(
@@ -284,6 +286,8 @@ def read_stash(question: str) -> Stash | None:
     refine = _REFINE.search(question)
     copies = int(copy.group(1)) + 1 if copy else int(refine.group(1)) if refine else 1
     guaranteed = bool(_GUARANTEED.search(question)) and not _NOT_GUARANTEED.search(question)
+    if _ASKS_GUARANTEE.search(question) and not _HAS_GUARANTEE.search(question):
+        guaranteed = False  # "is 80 pity enough for a guaranteed?" wants one, has none
     return Stash(
         wishes,
         _int(pity and (pity.group(1) or pity.group(2))),
@@ -334,6 +338,8 @@ def is_odds_question(question: str) -> bool:
     stash = read_stash(question)
     if stash is None:
         return False
+    if not stash.wishes and _NO_FEATURED.search(question):
+        return False  # those wishes have no featured character to give the odds of
     if _ODDS_ASK.search(question):
         return True
     # "My friend got C6 in 100 pulls" is a story. Telling us means real numbers about yourself.
@@ -371,6 +377,21 @@ def odds_text(s: Stash) -> str:
     want = f"{s.copies} cop{'y' if s.copies == 1 else 'ies'} of the featured "
     want += "weapon you chose" if s.banner == "weapon" else "character"
     state = f"pity {s.pity}" + (", guaranteed" if s.guaranteed else "")
+    if not s.wishes:  # they said where their pity is, not what they've saved
+        weapon = s.banner == "weapon"
+        within = odds(0, s.banner, s.pity, True).worst
+        win = WEAPON_CHOSEN if weapon else WIN_5050
+        wanted = "the weapon you chose" if weapon else "the featured character"
+        chance = "it's guaranteed" if s.guaranteed else f"there's about a {win:.0%} chance it's"
+        chance += f" to be {wanted}" if s.guaranteed else f" {wanted}"
+        wishes = "1 wish" if within == 1 else f"{within} wishes"
+        return (
+            f"**Your next 5-star comes within {wishes}, and {chance}** ({state}).\n\n"
+            f"- To get {want}, it takes about **{o.expected:.0f} wishes** on average.\n"
+            f"- At the very worst it takes **{o.worst} wishes**, which is guaranteed.\n\n"
+            "Based on official rates and the community-measured soft pity. If you stop now, your "
+            "pity carries over to the next banner of the same type."
+        )
     return (
         f"**About {o.chance:.0%} to get {want} with {s.wishes} wishes** ({state}).\n\n"
         f"- On average it takes about **{o.expected:.0f} wishes**.\n"

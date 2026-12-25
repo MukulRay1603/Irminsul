@@ -105,3 +105,41 @@ def test_fetch_official_finds_announced_but_not_traveler_hub():
 def test_partial_builds_never_mark_announced():
     official = fetch_official(FakeWiki(), [_released("Lisa")], FETCHED_AT, limit=2)
     assert official.announced == []
+
+
+def ascension_page(stat: str, rows: dict[str, tuple[str, str]]) -> dict:
+    """An official character page with only its ascension table, as the API returns it."""
+    flat = {"Base HP": "11021", "Base ATK": "318", "Base DEF": "538"}
+    table = [
+        {
+            "key": level,
+            "combatList": [
+                {"key": "", "values": ["Before Ascension", "After Ascension"]},
+                *({"key": k, "values": [v, "-"]} for k, v in flat.items()),
+                {"key": stat, "values": list(values)},
+            ],
+        }
+        for level, values in rows.items()
+    ]
+    component = {"component_id": "ascension", "data": json.dumps({"list": table})}
+    return {"modules": [{"name": "Ascend", "components": [component]}]}
+
+
+def test_ascension_bonus_leaves_out_what_everyone_starts_with():
+    # Lyney's page (entry 3963) counts the base 5% CRIT Rate in every row
+    rows = {"Lv.1": ("-", "5.0%"), "Lv.80": ("19.4%", "24.2%"), "Lv.90": ("24.2%", "-")}
+    stats = hoyowiki.base_stats(ascension_page("CRIT Rate Bonus", rows))
+    assert (stats.bonus_stat, stats.bonus_value) == ("CRIT Rate", 0.192)
+
+
+def test_a_typo_in_the_ascension_table_is_settled_by_its_own_steps():
+    def bonus(at_80: str, at_90: str) -> float:
+        rows = {"Lv.1": ("-", "0.0%"), "Lv.40": ("0.0%", "9.6%")}
+        rows |= {"Lv.80": ("28.8%", at_80), "Lv.90": (at_90, "-")}
+        return hoyowiki.base_stats(ascension_page("CRIT DMG Bonus", rows)).bonus_value
+
+    assert bonus("38.4%", "39.4%") == 0.384  # Zibai's page (entry 9122)
+    assert bonus("33.4%", "38.4%") == 0.384  # Neuvillette's (entry 4023)
+    # A page with only its last row still gives what it says
+    last = {"Lv.90": ("38.4%", "-")}
+    assert hoyowiki.base_stats(ascension_page("CRIT DMG Bonus", last)).bonus_value == 0.384

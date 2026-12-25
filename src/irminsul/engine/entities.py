@@ -204,6 +204,15 @@ class EntityStore:
             found = self._close_names(words)
         return found
 
+    def nickname(self, question: str, match: Match) -> str | None:
+        """What the question calls someone, when that isn't part of their name ("Tsaritsa")."""
+        asked, own = f" {_key(question)} ", _key(match.entity.name)
+        for alias, eid in self.aliases.items():
+            theirs = alias in own or alias == own.replace(" ", "")
+            if eid == match.entity.id and not theirs and f" {alias} " in asked:
+                return alias.title()
+        return None
+
     def _close_names(self, words: list[str]) -> list[Match]:
         """A typo'd character name ("raidne", "neuvilette"), when nothing matched exactly."""
         found: list[Match] = []

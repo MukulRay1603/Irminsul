@@ -59,7 +59,9 @@ def character_docs(c: Character) -> list[Doc]:
     if c.talents:
         lines.append(
             "Talents: "
-            + "; ".join(f"{TALENT_TITLES.get(t.kind, t.kind)}: {t.name}" for t in c.talents)
+            + "; ".join(
+                f"{TALENT_TITLES.get(t.kind, t.kind)}: {t.name}{t.energy_note}" for t in c.talents
+            )
             + "."
         )
     docs = [

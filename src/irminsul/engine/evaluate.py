@@ -62,9 +62,19 @@ def score(item, text: str, route: str, cited: set[str]) -> tuple[bool, list[str]
         ok, problems = False, problems + ["should have refused"]
     if item.expect != Expect.REFUSE and refused:
         ok, problems = False, problems + [f"wrongly refused ({route})"]
-    if item.gold_doc_ids and item.expect != Expect.REFUSE and not cited & set(item.gold_doc_ids):
+    if (
+        item.gold_doc_ids
+        and item.expect != Expect.REFUSE
+        and not _page(cited) & _page(item.gold_doc_ids)
+    ):
         ok, problems = False, problems + ["gold doc not cited"]
     return ok, problems
+
+
+def _page(doc_ids) -> set[str]:
+    """Our own fact pages are numbered lines, and the numbers move when a fact is added: any
+    line of the right page counts. The wording checks still decide if the answer is right."""
+    return {d.split("#")[0] if d.startswith("team/") else d for d in doc_ids}
 
 
 def evaluate(engine: Engine, build: Path | None = None) -> dict:

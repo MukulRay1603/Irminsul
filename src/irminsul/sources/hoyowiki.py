@@ -246,11 +246,37 @@ def _base_stats(page: dict[str, Any]) -> BaseStats | None:
     bonus_stat, bonus_value = None, None
     for key, value in stats.items():
         bonus_stat = key.removesuffix(" Bonus").strip()
-        number = float(value.rstrip("%"))
-        bonus_value = number / 100 if value.endswith("%") else number
+        bonus_value = _ascension_bonus(rows, key, value)
     return BaseStats(
         level=90, hp=hp, atk=atk, defense=defense, bonus_stat=bonus_stat, bonus_value=bonus_value
     )
+
+
+def _number(value: str) -> float:
+    number = float(value.rstrip("%"))
+    return number / 100 if value.endswith("%") else number
+
+
+def _ascension_bonus(rows: list[dict[str, Any]], key: str, at_90: str) -> float:
+    """What ascending gives, read from the whole official table instead of one cell.
+
+    Some pages count what everyone starts with: Lyney's CRIT Rate reads 5.0% at Lv. 1 and
+    24.2% at 90, for a bonus of 19.2%. And single cells have typos. Nothing changes between the
+    last ascension (Lv. 80) and Lv. 90, yet Zibai's page says 38.4% then 39.4%, Neuvillette's
+    33.4% then 38.4%. The bonus comes in four equal steps, so the one that fits them is right.
+    """
+    after = {}
+    for row in rows:
+        for stat in row.get("combatList") or []:
+            values = stat.get("values") or []
+            if stat.get("key") == key and len(values) > 1 and values[1] not in ("", "-"):
+                after[row.get("key")] = _number(values[1])
+    start, end = after.get("Lv.1", 0.0), _number(at_90)
+    last = after.get("Lv.80", end)
+    if last != end and "Lv.40" in after:  # Lv. 40 is after the first step
+        steps = start + 4 * (after["Lv.40"] - start)
+        end = min(end, last, key=lambda value: abs(value - steps))
+    return round(end - start, 4)
 
 
 def released_character(

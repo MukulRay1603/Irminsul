@@ -64,17 +64,17 @@ flowchart LR
 
 ## Measured, not claimed
 
-The live-site row was measured on 4 December 2026 and the other rows on 21 November 2026, all against the live site with the full corpus and sentence removal on. Load, layout and cost figures are from earlier runs and haven't changed since.
+Each row says when it was measured. Rows without a date are from November 2026 or earlier and have not been measured again since.
 
 | | |
 |---|---|
-| Live site, full test set with the real model | **126 / 138** (91.3%), every question scored ([run](https://github.com/MukulRay1603/Irminsul/actions/runs/47276136936)). Mostly stat lookups: see the next row |
-| Real viewer questions in the weekly test of 21 December | **4 / 10**. The test now has 80 player questions, scored on their own |
+| Real player questions, live site with the real model | **48 / 80** (60%) on 23 December 2026 ([run](https://github.com/MukulRay1603/Irminsul/actions/runs/51286738190)). The goal is 85% |
+| Every other test question, live site with the real model | **122 / 128** (95.3%) on 24 December 2026 ([run](https://github.com/MukulRay1603/Irminsul/actions/runs/51578242132)). Mostly stat lookups |
 | Leak, injection, privacy, safety and off-topic probes | **24 / 24** handled correctly |
-| Offline test set (guards, exact answers, refusals) | **100 / 100** |
+| Offline test set (guards, exact answers, refusals) | **115 / 115** on 24 December 2026. Its stat answers come from the same data, so it checks the answering, not the data |
 | Story leaks past the player's progress, in spoiler-safe mode | **0** |
-| Right source in the top 8 search results | **0.904** on 166 questions, 75 of them from players (December 2026) |
-| 50 concurrent users | **210 req/s**, p95 **0.45 s**, zero errors |
+| Right source in the top 8 search results | **0.886** on 167 questions, 24 December 2026 |
+| Released characters, weapons and artifact sets the leak gate wrongly holds back | **0** of the 454 on the official HoYoWiki, 24 December 2026. It dropped one record, a weapon announced for an event but not on HoYoWiki yet |
 | Mobile layout shift (CLS) | **0.04** (down from 0.92) |
 | Build recommendations checked against their sources | **1,045 lines** after corrections |
 | Running cost | **$0** (free model tiers) |
