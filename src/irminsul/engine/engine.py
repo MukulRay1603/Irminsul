@@ -104,7 +104,18 @@ _GO_THERE = re.compile(
     r"(?:\s+(?:to|into|in|the))*\s+(?P<place>[a-z][a-z-]+)",
     re.I,
 )
+# The newer reactions and the ordinary one each comes from, which says what elements it takes
+BASE_REACTIONS = {
+    "stellar-conduct": "superconduct",
+    "stellar swirl": "swirl",
+    "lunar-charged": "electro-charged",
+    "lunar-bloom": "bloom",
+    "lunar-crystallize": "crystallize",
+}
+_REACTION_PAGE = "kqm/combat-mechanics/elemental-effects/transformative-reactions#"
 _CONSTELLATION = re.compile(r"\bc[1-6]\b|\bconstellations?\b", re.I)
+_LABEL_NAME = re.compile(r"\bc[1-6]\s+(?P<name>[a-z][\w'-]+)", re.I)
+_NAME_LABEL = re.compile(r"\b(?P<name>[a-z][\w'-]+)\s+c[1-6]\b", re.I)
 
 
 _STORY_DOC = re.compile(r"#lore-|^book/|^quest/")
@@ -195,7 +206,9 @@ def official_profile(match: Match) -> tuple[str, str, str] | None:
                 f"Level {s.level} base stats: HP {s.hp:.0f}, ATK {s.atk:.0f}, DEF {s.defense:.0f}; "
                 f"ascension stat {s.bonus_stat} {pct(s.bonus_value, s.bonus_stat)}"
             )
-        talents = ", ".join(f"{t.kind.replace('_', ' ')}: {t.name}" for t in e.talents[:3])
+        talents = ", ".join(
+            f"{t.kind.replace('_', ' ')}: {t.name}{t.energy_note}" for t in e.talents[:3]
+        )
         if talents:
             parts.append(f"Talents: {talents}")
         return f"Official profile: {e.name}", ". ".join(parts) + ".", f"{e.id}#overview"
@@ -634,7 +647,19 @@ class Engine:
             by_doc.setdefault(c.doc_id, c)
         have = {h.chunk.doc_id for h in hits}
         extra, spare = [], []
-        for match in self.store.find(question):
+        matches = self.store.find(question)
+        # "I have C1 X: Y or Z?": the label is about X, and Y and Z need their team pages. When
+        # it's beside no name ("the same at C6?") it's about them all
+        owned = {
+            m["name"].casefold() for p in (_LABEL_NAME, _NAME_LABEL) for m in p.finditer(question)
+        }
+        labelled = {
+            m.entity.id
+            for m in matches
+            if m.kind == "character"
+            and any(x.entity.id == m.entity.id for name in owned for x in self.store.find(name))
+        }
+        for match in matches:
             if match.kind != "character" or len(extra) >= MAX_NAMED_PAGES:
                 continue
             slug = match.entity.id.split("/", 1)[1]
@@ -646,7 +671,8 @@ class Engine:
                 and set(d.split("/", 1)[1].split("#")[0].split("-")) <= words
             ]
             constellations = f"character/{slug}#constellations"
-            if _CONSTELLATION.search(question) and constellations in by_doc:
+            about_it = not labelled or match.entity.id in labelled
+            if about_it and _CONSTELLATION.search(question) and constellations in by_doc:
                 builds = [constellations]  # "C6 Qiqi or C6 Diona?" is about these
             pages = builds or [
                 d for d in by_doc if d.startswith(f"character/{slug}#talent-passive")
@@ -671,6 +697,28 @@ class Engine:
         extra += spare[: max(0, self.k - len(hits) - len(extra))]  # room left by story text
         keep = max(len(hits) - len(extra), min(len(hits), MIN_SEARCH_HITS))
         return hits[:keep] + [Hit(c, 0.0, keep + n) for n, c in enumerate(extra)] or found
+
+    def _base_reactions(self, question: str, hits: list) -> list:
+        """Kit text says what a Stellar or Lunar reaction adds, never which elements make it:
+        that's on the page of the ordinary reaction. It takes the lowest hits' places."""
+        asked = plain(question).casefold().replace("-", " ")
+        wanted = {
+            _REACTION_PAGE + base
+            for name, base in BASE_REACTIONS.items()
+            if name.replace("-", " ") in asked
+        } - {h.chunk.doc_id for h in hits}
+        if not wanted or any(m.kind == "character" for m in self.store.find(question)):
+            return hits
+        pages: dict[str, object] = {}
+        for c in getattr(self.index, "chunks", []):
+            if (
+                c.doc_id in wanted
+                and c.release_status == "released"
+                and c.tier not in self.exclude_tiers
+            ):
+                pages.setdefault(c.doc_id, c)
+        keep = max(len(hits) - len(pages), min(len(hits), MIN_SEARCH_HITS))
+        return hits[:keep] + [Hit(c, 0.0, keep + n) for n, c in enumerate(pages.values())]
 
     def _own_builds(self, question: str, hits: list) -> tuple[list, "Answer | None"]:
         """A build question about one character only ever sees that character's build docs.
@@ -742,7 +790,7 @@ class Engine:
         hits, no_build = self._own_builds(question, hits)
         if no_build is not None:
             return no_build
-        hits = self._named_pages(question, hits, point)
+        hits = self._base_reactions(question, self._named_pages(question, hits, point))
         trace = {
             "retrieval": [
                 {"doc_id": h.chunk.doc_id, "score": round(h.score, 3), "tier": h.chunk.tier}
@@ -786,6 +834,8 @@ class Engine:
             if profile is None:
                 continue
             title, text, doc_id = profile
+            if nickname := self.store.nickname(question, match):
+                text += f" Players also say {nickname} for {match.entity.name}: it's the same one."
             e = match.entity
             n = len(citations) + 1
             citations.append(Citation(n, title, e.source.url, e.source.tier, doc_id))
@@ -858,6 +908,7 @@ class Engine:
         text, output_flags = guards.check_output(text, [c.url for c in prepared.citations])
         # Every sentence against its source: what fails is removed, not just marked
         named = None if prepared.lang else self._named
+        text = grounding.recite(text, prepared.sources, named, prepared.question)
         report = grounding.check(text, prepared.sources, named, prepared.question)
         text, removed = grounding.enforce(text, report, strict=not prepared.lang)
         if removed:

@@ -561,3 +561,58 @@ def test_when_the_model_gives_up_the_named_pages_are_quoted():
     assert llm.calls == 1 and answer.route == "rag" and answer.citations
     assert answer.text.startswith("**My sources don't answer this directly.**")
     assert "Raiden Shogun:" in answer.text and answer.trace["quoted"]
+
+
+def test_a_newer_reaction_brings_the_ordinary_one_it_comes_from():
+    base = "kqm/combat-mechanics/elemental-effects/transformative-reactions#superconduct"
+    engine = _pages_engine("mechanic/stellar-conduct#guide", base)
+    guide = [Hit(engine.index.chunks[0], 0.5, n) for n in range(6)]
+    got = [h.chunk.doc_id for h in engine._base_reactions("What is Stellar\u2011Conduct?", guide)]
+    assert got[-1] == base and len(got) == 6
+    # Not for other questions, nor when a character's own pages matter more
+    assert engine._base_reactions("What is Superconduct?", guide) == guide
+    assert engine._base_reactions("Is Qiqi good for Stellar-Conduct?", guide) == guide
+
+
+def test_the_profile_gives_the_burst_cost():
+    from irminsul.schema import ScalingRow, Talent
+
+    row = ScalingRow(label="Energy Cost", by_level={1: "80"})
+    assert (
+        Talent(kind="burst", name="B", description="", scaling=[row]).energy_note == " (80 Energy)"
+    )
+    assert Talent(kind="skill", name="S", description="", scaling=[row]).energy_note == ""
+
+
+def test_a_label_on_one_character_does_not_make_it_about_the_others():
+    engine = _pages_engine(
+        "team-builds/qiqi#1", "character/qiqi#constellations",
+        "team-builds/diona#1", "character/diona#constellations",
+    )  # fmt: skip
+
+    def pages(q):
+        return {h.chunk.doc_id for h in engine._named_pages(q, [], None)}
+
+    assert pages("I have C6 Diona. Should I get Qiqi?") == {
+        "character/diona#constellations",
+        "team-builds/qiqi#1",
+    }
+    both = {"character/diona#constellations", "character/qiqi#constellations"}
+    assert pages("C6 Qiqi or C6 Diona?") == both == pages("Is Qiqi the same as Diona at C6?")
+
+
+def test_the_model_is_told_who_a_nickname_means():
+    s = store()
+    (raiden,) = s.find("Raiden Shogun")
+    s.aliases["beelzebul"] = raiden.entity.id
+    assert s.nickname("is Beelzebul good?", raiden) == "Beelzebul"
+    assert s.nickname("is Raiden good?", raiden) is None
+    seen = []
+
+    class Seen(FakeLLM):
+        def complete(self, messages, *args, **kwargs):
+            seen.append(messages[-1]["content"])
+            return super().complete(messages, *args, **kwargs)
+
+    Engine(s, FakeIndex(), Seen()).ask("How do I play Beelzebul in National?")
+    assert "Players also say Beelzebul for Raiden Shogun" in seen[0]

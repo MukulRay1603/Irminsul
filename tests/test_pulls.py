@@ -94,3 +94,16 @@ def test_api_takes_numbers_only_and_keeps_nothing():
 def test_upcoming_lists_future_phases_only():
     rows = upcoming(date(2026, 11, 5), 3)
     assert [r["label"] for r in rows] == ["7.2 Phase 2", "7.3 Phase 1", "7.3 Phase 2"]
+
+
+def test_pity_alone_says_when_the_next_five_star_comes():
+    text = pulls.odds_text(pulls.read_stash("im at 75 pity should i keep pulling"))
+    assert "within 15 wishes" in text and "55%" in text and "0 wishes" not in text
+    sure = pulls.odds_text(pulls.read_stash("I'm at 75 pity and guaranteed"))
+    assert "it's guaranteed to be the featured character" in sure and "55%" not in sure
+    # With savings it's still the chance of getting there
+    assert "with 30 wishes" in pulls.odds_text(pulls.read_stash("30 pulls, pity 60, my odds?"))
+    # "Enough for a guaranteed" wants one; other wishes have no featured character
+    asks = pulls.odds_text(pulls.read_stash("is 80 pity enough for a guaranteed"))
+    assert "55%" in asks and "it's guaranteed" not in asks
+    assert not pulls.is_odds_question("my pity is 20 on the standard banner")

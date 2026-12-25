@@ -417,3 +417,77 @@ def test_hakushin_ring_is_a_weapon_not_a_leak_site():
 
     assert not _LEAK.search("Is Hakushin Ring good on Lisa?")
     assert _LEAK.search("what does hakushin say about 7.4") and _LEAK.search("hakush.in kits")
+
+
+def _wish(version, phase, start, end, who):
+    return {
+        "name": f"Wish {who}",
+        "kind": "character",
+        "version": version,
+        "phase": phase,
+        "start": start,
+        "end": end,
+        "five_stars": [who],
+        "four_stars": [],
+        "source": f"https://genshin.hoyoverse.com/en/news/detail/{version}{phase}",
+    }
+
+
+def test_a_version_or_phase_named_on_its_own_gets_its_wishes():
+    from datetime import date
+
+    from irminsul.engine.exact import version_wishes
+
+    feed = {
+        "versions": {"7.2": "2026-11-04"},
+        "banners": [
+            _wish("7.3", 1, "2026-12-16", "2027-01-05", "Danica"),
+            _wish("7.2", 1, "2026-11-04", "2026-11-24", "Odette"),
+            _wish("7.2", 2, "2026-11-24", "2026-12-15", "Zibai"),
+        ],
+    }
+    today = date(2026, 12, 25)
+
+    def ask(q):
+        got = version_wishes(feed, q, today)
+        return got.text if got else None
+
+    assert "Danica" in ask("7.3 banners") and "on now" in ask("7.3 banners")
+    second = ask("genshin 7.3 phase 2")
+    assert "hasn't announced the Version 7.3 Phase 2" in second and "Danica" in second
+    both = version_wishes(feed, "who is on the 7.2 banners?", today)
+    assert "Odette" in both.text and "Zibai" in both.text and "[2]" in both.text
+    assert len(both.citations) == 2
+    assert "Zibai" in ask("7.2 second half") and "Odette" not in ask("7.2 second half")
+    assert "hasn't announced the Version 7.4" in ask("7.4 phase 1")
+    for other in ("7.3 artifact set", "should I pull on the 7.3 banners", "genshin 7.3", "phase 2"):
+        assert ask(other) is None
+
+
+def test_a_rerun_question_gets_what_the_notices_say():
+    from datetime import date
+
+    from test_engine import store
+
+    from irminsul.engine.exact import rerun_answer
+
+    feed = {"banners": [_wish("7.3", 1, "2026-12-16", "2027-01-05", "Danica")]}
+    today = date(2026, 12, 25)
+    for q in ("when will Raiden Shogun rerun?", "When is Raiden Shogun coming back"):
+        got = rerun_answer(store(), feed, q, today)
+        assert "hasn't announced a rerun for Raiden Shogun" in got.text and got.citations
+    feed["banners"].append(_wish("7.3", 2, "2027-01-05", "2027-01-26", "Raiden Shogun"))
+    got = rerun_answer(store(), feed, "raiden shogun rerun", today)
+    assert "is back on 5 January 2027" in got.text
+    for other in (
+        "when does Raiden Shogun return energy to the team",
+        "is the Raiden Shogun rerun worth it?",
+        "when is the next rerun",
+        "how many reruns has Raiden Shogun had",
+        "when was Raiden Shogun's last rerun?",
+        "when will Raiden Shogun come back to Mondstadt in the story",
+    ):
+        assert rerun_answer(store(), feed, other, today) is None
+    # A wish on now whose line-up isn't known: "not on any wish" could be false
+    unread = {"banners": [{**_wish("7.3", 1, "2026-12-16", "2027-01-05", "x"), "five_stars": []}]}
+    assert rerun_answer(store(), unread, "raiden shogun rerun", today) is None
